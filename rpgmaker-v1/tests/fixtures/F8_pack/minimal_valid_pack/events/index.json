@@ -1,0 +1,18 @@
+[
+  {
+    "id": "evt_first_meeting",
+    "title": "渡口初遇",
+    "kind": "history",
+    "time": {
+      "type": "exact",
+      "raw": "三月初"
+    },
+    "participants": [
+      "char_linzhou_ferryman",
+      "char_linzhou_apothecary"
+    ],
+    "mapId": "map_ferry",
+    "causes": [],
+    "effects": []
+  }
+]

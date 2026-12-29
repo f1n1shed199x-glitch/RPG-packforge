@@ -1,0 +1,36 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const allSuites = ['unit', 'storage', 'convert', 'browser', 'B01', 'B02', 'B03', 'B04', 'B05', 'B06']
+const requested = process.argv.slice(2)
+const suites = requested.length ? requested : allSuites
+
+const files = []
+for (const suite of suites) {
+  const dir = path.join(root, 'tests', suite)
+  if (!fs.existsSync(dir)) {
+    console.error(`[test] 未找到测试套件目录: tests/${suite}`)
+    process.exit(1)
+  }
+  const matched = fs
+    .readdirSync(dir)
+    .filter(f => f.endsWith('.test.js'))
+    .sort()
+    .map(f => path.join(dir, f))
+  if (!matched.length) {
+    console.error(`[test] 测试套件为空: tests/${suite}`)
+    process.exit(1)
+  }
+  files.push(...matched)
+}
+
+const result = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...files], {
+  cwd: root,
+  stdio: 'inherit',
+  env: process.env
+})
+
+process.exit(result.status ?? 1)

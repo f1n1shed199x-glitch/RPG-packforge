@@ -1,0 +1,44 @@
+[
+  {
+    "id": "asset_a1",
+    "name": "草地",
+    "kind": "tileset",
+    "file": "assets/asset_a1.png",
+    "width": 16,
+    "height": 16,
+    "frames": [
+      {
+        "id": "frame_a1_0",
+        "x": 0,
+        "y": 0,
+        "w": 16,
+        "h": 16,
+        "anchorX": 0,
+        "anchorY": 0,
+        "durationMs": 0,
+        "direction": null
+      }
+    ]
+  },
+  {
+    "id": "asset_a2",
+    "name": "石板",
+    "kind": "tileset",
+    "file": "assets/asset_a2.png",
+    "width": 16,
+    "height": 16,
+    "frames": [
+      {
+        "id": "frame_a2_0",
+        "x": 0,
+        "y": 0,
+        "w": 16,
+        "h": 16,
+        "anchorX": 0,
+        "anchorY": 0,
+        "durationMs": 0,
+        "direction": null
+      }
+    ]
+  }
+]

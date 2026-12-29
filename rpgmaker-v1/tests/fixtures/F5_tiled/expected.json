@@ -1,0 +1,129 @@
+{
+  "width": 4,
+  "height": 3,
+  "tilesetFirstGids": [
+    1,
+    101
+  ],
+  "horizontalFlipRawGid": 2147483649,
+  "cells": [
+    {
+      "index": 0,
+      "rawGid": 0,
+      "empty": true
+    },
+    {
+      "index": 1,
+      "rawGid": 1,
+      "tileset": "tileset_a",
+      "localId": 0,
+      "h": false,
+      "v": false,
+      "d": false
+    },
+    {
+      "index": 2,
+      "rawGid": 101,
+      "tileset": "tileset_b",
+      "localId": 0,
+      "h": false,
+      "v": false,
+      "d": false
+    },
+    {
+      "index": 3,
+      "rawGid": 102,
+      "tileset": "tileset_b",
+      "localId": 1,
+      "h": false,
+      "v": false,
+      "d": false
+    },
+    {
+      "index": 4,
+      "h": false,
+      "v": false,
+      "d": false,
+      "rawGid": 1,
+      "gid": 1,
+      "tileset": "tileset_a",
+      "localId": 0
+    },
+    {
+      "index": 5,
+      "h": true,
+      "v": false,
+      "d": false,
+      "rawGid": 2147483649,
+      "gid": 1,
+      "tileset": "tileset_a",
+      "localId": 0
+    },
+    {
+      "index": 6,
+      "h": false,
+      "v": true,
+      "d": false,
+      "rawGid": 1073741825,
+      "gid": 1,
+      "tileset": "tileset_a",
+      "localId": 0
+    },
+    {
+      "index": 7,
+      "h": false,
+      "v": false,
+      "d": true,
+      "rawGid": 536870913,
+      "gid": 1,
+      "tileset": "tileset_a",
+      "localId": 0
+    },
+    {
+      "index": 8,
+      "h": true,
+      "v": true,
+      "d": false,
+      "rawGid": 3221225473,
+      "gid": 1,
+      "tileset": "tileset_a",
+      "localId": 0
+    },
+    {
+      "index": 9,
+      "h": true,
+      "v": false,
+      "d": true,
+      "rawGid": 2684354561,
+      "gid": 1,
+      "tileset": "tileset_a",
+      "localId": 0
+    },
+    {
+      "index": 10,
+      "h": false,
+      "v": true,
+      "d": true,
+      "rawGid": 1610612737,
+      "gid": 1,
+      "tileset": "tileset_a",
+      "localId": 0
+    },
+    {
+      "index": 11,
+      "h": true,
+      "v": true,
+      "d": true,
+      "rawGid": 3758096385,
+      "gid": 1,
+      "tileset": "tileset_a",
+      "localId": 0
+    }
+  ],
+  "faults": [
+    "fault_empty.tmj",
+    "fault_short_data.tmj",
+    "fault_missing_tsj.tmj",
+    "fault_unknown_encoding.tmj"
+  ]
+}

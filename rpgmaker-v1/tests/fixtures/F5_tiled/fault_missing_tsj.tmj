@@ -1,0 +1,65 @@
+{
+  "compressionlevel": -1,
+  "height": 3,
+  "infinite": false,
+  "layers": [
+    {
+      "id": 1,
+      "name": "Ground",
+      "type": "tilelayer",
+      "visible": true,
+      "opacity": 1,
+      "x": 0,
+      "y": 0,
+      "width": 4,
+      "height": 3,
+      "data": [
+        0,
+        1,
+        101,
+        102,
+        1,
+        2147483649,
+        1073741825,
+        536870913,
+        3221225473,
+        2684354561,
+        1610612737,
+        3758096385
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Objects",
+      "type": "objectgroup",
+      "visible": true,
+      "opacity": 1,
+      "x": 0,
+      "y": 0,
+      "objects": [
+        {
+          "id": 10,
+          "name": "spawn_point",
+          "type": "spawn",
+          "x": 32,
+          "y": 16,
+          "width": 16,
+          "height": 16
+        }
+      ]
+    }
+  ],
+  "orientation": "orthogonal",
+  "renderorder": "right-down",
+  "tileheight": 16,
+  "tilewidth": 16,
+  "tilesets": [
+    {
+      "firstgid": 1,
+      "source": "does_not_exist.tsj"
+    }
+  ],
+  "type": "map",
+  "version": "1.10",
+  "width": 4
+}

@@ -1,0 +1,52 @@
+{
+  "format": "packforge-resource/2",
+  "name": "渡口最小发行样本",
+  "entries": {
+    "assets": "assets/index.json",
+    "maps": "maps/index.json",
+    "characters": "characters/index.json",
+    "events": "events/index.json"
+  },
+  "files": [
+    {
+      "path": "assets/asset_a1.png",
+      "size": 88,
+      "sha256": "6091a9689ecf6339bee731c25f2eda989c085bc0b6ff840a4e1f97a060cb2997"
+    },
+    {
+      "path": "assets/asset_a2.png",
+      "size": 88,
+      "sha256": "1ae138a1e9375f73fea6bbdd3db757954817eee791cc26dfdb5229a0c4eef19d"
+    },
+    {
+      "path": "assets/index.json",
+      "size": 749,
+      "sha256": "1768e36f29103f72cc019b2c34862ef7d4cbfccba4349d3b4db11b998b4b630c"
+    },
+    {
+      "path": "characters/index.json",
+      "size": 250,
+      "sha256": "42c7873b7cc4e66d78e4ebbdb35800dacd15ea577ef075c7fd607c65d585675f"
+    },
+    {
+      "path": "events/index.json",
+      "size": 318,
+      "sha256": "ed2e267fba96892228e151c5c3064d1dbbaca989aa0fd987e5d75833aa72b8cc"
+    },
+    {
+      "path": "maps/index.json",
+      "size": 181,
+      "sha256": "c412bc1272e56f68b05f37e2e52d3c06fde9c63cef5941f6a9a75621ce594627"
+    },
+    {
+      "path": "maps/map_ferry.json",
+      "size": 3040,
+      "sha256": "96116898d0b9029a45670a66152ef13be58218d26e985cd1165c59c63a0d6811"
+    },
+    {
+      "path": "maps/map_indoor.json",
+      "size": 1912,
+      "sha256": "bfcbea8ab38b15045fa1ce8a2c2f12bf5c247861ec9e2e2e567b5f0a134b6d78"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+[
+  {
+    "id": "map_ferry",
+    "name": "渡口",
+    "file": "maps/map_ferry.json"
+  },
+  {
+    "id": "map_indoor",
+    "name": "室内",
+    "file": "maps/map_indoor.json"
+  }
+]

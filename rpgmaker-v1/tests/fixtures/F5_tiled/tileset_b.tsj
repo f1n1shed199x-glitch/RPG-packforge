@@ -1,0 +1,13 @@
+{
+  "columns": 2,
+  "image": "../F1_assets/dir_b/草地.png",
+  "imageheight": 16,
+  "imagewidth": 16,
+  "margin": 0,
+  "name": "tileset_b",
+  "spacing": 0,
+  "tilecount": 4,
+  "tileheight": 8,
+  "tilewidth": 8,
+  "type": "tileset"
+}

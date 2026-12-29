@@ -1,0 +1,16 @@
+[
+  {
+    "id": "char_linzhou_ferryman",
+    "name": "林舟",
+    "aliases": [
+      "阿舟"
+    ],
+    "bio": "渡口摆渡人"
+  },
+  {
+    "id": "char_linzhou_apothecary",
+    "name": "林舟",
+    "aliases": [],
+    "bio": "北镇药师"
+  }
+]

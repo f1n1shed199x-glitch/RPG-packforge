@@ -1,0 +1,60 @@
+{
+  "leakCanaries": {
+    "syntheticSourceText": "SYNTHETIC_SOURCE_TEXT_DO_NOT_EXPORT",
+    "privateEditorNote": "PRIVATE_EDITOR_NOTE_DO_NOT_EXPORT",
+    "virtualSecret": "VIRTUAL_SECRET_TOKEN_0000"
+  },
+  "faultCases": [
+    {
+      "id": "F8_fault_1_missing_png",
+      "kind": "missing_file",
+      "target": "assets/asset_a1.png",
+      "description": "manifest 与 assets/index.json 声明文件缺失"
+    },
+    {
+      "id": "F8_fault_2_index_oob",
+      "kind": "out_of_bounds_reference",
+      "target": "maps/map_ferry.json#objects[0].targetX=99",
+      "description": "门目标坐标超出目标地图范围"
+    },
+    {
+      "id": "F8_fault_3_duplicate_path",
+      "kind": "duplicate_zip_entry",
+      "target": "assets/asset_a1.png",
+      "description": "ZIP 中出现重复相对路径条目"
+    },
+    {
+      "id": "F8_fault_4_case_collision",
+      "kind": "case_collision_path",
+      "target": [
+        "assets/asset_a1.png",
+        "assets/Asset_A1.png"
+      ],
+      "description": "仅大小写不同的冲突路径"
+    },
+    {
+      "id": "F8_fault_5_hash_mismatch",
+      "kind": "sha256_mismatch",
+      "target": "assets/asset_a1.png",
+      "description": "文件内容篡改 1 字节导致摘要不符"
+    },
+    {
+      "id": "F8_fault_6_unknown_major",
+      "kind": "unsupported_format_version",
+      "target": "packforge-resource/99",
+      "description": "未知主版本号清单"
+    },
+    {
+      "id": "F8_fault_7_path_traversal",
+      "kind": "unsafe_relative_path",
+      "target": "../escape.png",
+      "description": "包含 .. 或绝对路径的越界路径"
+    },
+    {
+      "id": "F8_fault_8_missing_character",
+      "kind": "dangling_entity_ref",
+      "target": "events/index.json#participants->char_missing",
+      "description": "事件引用不存在的人物 ID"
+    }
+  ]
+}

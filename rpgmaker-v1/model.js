@@ -18,4 +18,42 @@ export function valid(p){
  &&p.start!==p.npc&&[p.start,p.npc].every(i=>Number.isInteger(i)&&i>=0&&i<W*H&&walk(p,i))
 }
 export const walk=(p,i)=>p.cells[i]>=8||[0,1,4,5].includes(p.cells[i])
+export const isValidTile=(tile,tileCount=0)=>Number.isInteger(tile)&&((tile>=0&&tile<6)||(tile>=8&&tile<8+tileCount))
+export function resolveTool(input,tileCount=0){
+ if(input&&typeof input==='object'){
+  if(input.kind==='spawn')return {kind:'spawn'}
+  if(input.kind==='npc')return {kind:'npc'}
+  if(input.kind==='tile'&&isValidTile(input.tile,tileCount))return {kind:'tile',tile:input.tile}
+  return null
+ }
+ if(Number.isInteger(input)){
+  if(input===6)return {kind:'spawn'}
+  if(input===7)return {kind:'npc'}
+  if(isValidTile(input,tileCount))return {kind:'tile',tile:input}
+ }
+ return null
+}
+export function applyTool(doc,toolInput,cellIndex){
+ if(!doc||!Array.isArray(doc.cells)||!Array.isArray(doc.tiles))return false
+ if(!Number.isInteger(cellIndex)||cellIndex<0||cellIndex>=doc.cells.length)return false
+ const tool=resolveTool(toolInput,doc.tiles.length)
+ if(!tool)return false
+ if(tool.kind==='tile'){
+  if((tool.tile===2||tool.tile===3)&&(cellIndex===doc.start||cellIndex===doc.npc))return false
+  if(doc.cells[cellIndex]===tool.tile)return false
+  doc.cells[cellIndex]=tool.tile
+  return true
+ }
+ if(tool.kind==='spawn'){
+  if(!walk(doc,cellIndex)||cellIndex===doc.npc||doc.start===cellIndex)return false
+  doc.start=cellIndex
+  return true
+ }
+ if(tool.kind==='npc'){
+  if(!walk(doc,cellIndex)||cellIndex===doc.start||doc.npc===cellIndex)return false
+  doc.npc=cellIndex
+  return true
+ }
+ return false
+}
 

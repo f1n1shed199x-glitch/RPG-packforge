@@ -1,0 +1,38 @@
+{
+  "compressionlevel": -1,
+  "height": 3,
+  "infinite": false,
+  "layers": [
+    {
+      "id": 1,
+      "name": "Ground",
+      "type": "tilelayer",
+      "visible": true,
+      "opacity": 1,
+      "x": 0,
+      "y": 0,
+      "width": 4,
+      "height": 3,
+      "data": "KLUv/QBYAAA=",
+      "encoding": "base64",
+      "compression": "zstd"
+    }
+  ],
+  "orientation": "orthogonal",
+  "renderorder": "right-down",
+  "tileheight": 16,
+  "tilewidth": 16,
+  "tilesets": [
+    {
+      "firstgid": 1,
+      "source": "tileset_a.tsj"
+    },
+    {
+      "firstgid": 101,
+      "source": "tileset_b.tsj"
+    }
+  ],
+  "type": "map",
+  "version": "1.10",
+  "width": 4
+}

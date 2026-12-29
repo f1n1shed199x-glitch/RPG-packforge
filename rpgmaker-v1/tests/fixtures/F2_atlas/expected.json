@@ -1,0 +1,173 @@
+{
+  "atlas37x23": {
+    "width": 37,
+    "height": 23,
+    "sha256": "1dc7d3f4dad74d26633647751f466490dd33efedec043139f9e34bcb1661762c",
+    "margins": {
+      "left": 2,
+      "right": 1,
+      "top": 1,
+      "bottom": 2
+    },
+    "spacing": {
+      "x": 2,
+      "y": 2
+    },
+    "cell": {
+      "w": 10,
+      "h": 9
+    },
+    "effectiveWidth": 34,
+    "effectiveHeight": 20,
+    "cols": 3,
+    "rows": 2,
+    "xStarts": [
+      2,
+      14,
+      26
+    ],
+    "yStarts": [
+      1,
+      12
+    ],
+    "lastCellBoundsInclusive": {
+      "x0": 26,
+      "x1": 35,
+      "y0": 12,
+      "y1": 20
+    },
+    "transparentIndices": [
+      1
+    ],
+    "thirdCellIndex": 2,
+    "lastTwoColsSelection": [
+      1,
+      2,
+      4,
+      5
+    ],
+    "forbiddenBleedRgba": [
+      255,
+      0,
+      255,
+      255
+    ],
+    "frames": [
+      {
+        "index": 0,
+        "col": 0,
+        "row": 0,
+        "x": 2,
+        "y": 1,
+        "w": 10,
+        "h": 9,
+        "endXInclusive": 11,
+        "endYInclusive": 9,
+        "transparent": false,
+        "rgba": [
+          220,
+          40,
+          40,
+          255
+        ]
+      },
+      {
+        "index": 1,
+        "col": 1,
+        "row": 0,
+        "x": 14,
+        "y": 1,
+        "w": 10,
+        "h": 9,
+        "endXInclusive": 23,
+        "endYInclusive": 9,
+        "transparent": true,
+        "rgba": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      {
+        "index": 2,
+        "col": 2,
+        "row": 0,
+        "x": 26,
+        "y": 1,
+        "w": 10,
+        "h": 9,
+        "endXInclusive": 35,
+        "endYInclusive": 9,
+        "transparent": false,
+        "rgba": [
+          40,
+          80,
+          220,
+          255
+        ]
+      },
+      {
+        "index": 3,
+        "col": 0,
+        "row": 1,
+        "x": 2,
+        "y": 12,
+        "w": 10,
+        "h": 9,
+        "endXInclusive": 11,
+        "endYInclusive": 20,
+        "transparent": false,
+        "rgba": [
+          230,
+          210,
+          40,
+          255
+        ]
+      },
+      {
+        "index": 4,
+        "col": 1,
+        "row": 1,
+        "x": 14,
+        "y": 12,
+        "w": 10,
+        "h": 9,
+        "endXInclusive": 23,
+        "endYInclusive": 20,
+        "transparent": false,
+        "rgba": [
+          40,
+          200,
+          210,
+          255
+        ]
+      },
+      {
+        "index": 5,
+        "col": 2,
+        "row": 1,
+        "x": 26,
+        "y": 12,
+        "w": 10,
+        "h": 9,
+        "endXInclusive": 35,
+        "endYInclusive": 20,
+        "transparent": false,
+        "rgba": [
+          50,
+          190,
+          90,
+          255
+        ]
+      }
+    ]
+  },
+  "atlas38x23": {
+    "width": 38,
+    "height": 23,
+    "sha256": "197d46536593c02c8feb511401d957697ad49107ea699ff449cb73fc297fa278",
+    "remainderX": 1,
+    "remainderY": 0
+  }
+}

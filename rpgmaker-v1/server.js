@@ -1,67 +1,205 @@
-import {stripTypeScriptTypes} from 'node:module'
+import { stripTypeScriptTypes } from 'node:module'
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
-import {fileURLToPath} from 'node:url'
-import {randomUUID} from 'node:crypto'
-import {spawn} from 'node:child_process'
-import {valid} from './model.js'
-const base=path.dirname(fileURLToPath(import.meta.url))
-const idOK=s=>/^[a-f0-9-]{36}$/.test(s)
-export function serve(root,port=0){
- fs.mkdirSync(root,{recursive:true})
- const versions=id=>fs.readdirSync(path.join(root,id)).filter(x=>/^\d+\.json$/.test(x)).map(x=>parseInt(x)).sort((a,b)=>b-a)
- const get=(id,rev)=>JSON.parse(fs.readFileSync(path.join(root,id,rev+'.json'),'utf8'))
- const server=http.createServer(async(req,res)=>{
- const reply=(data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(data))}
- try{
- const host='127.0.0.1:'+server.address().port
- if(req.headers.host!==host||req.headers.origin&&req.headers.origin!=='http://'+host)return reply('来源错误',403)
- const url=req.url
- const lib={'/decoder.js':'decoder.ts','/xnb.js':'node_modules/xnb/dist/xnb.module.js','/zip.js':'node_modules/jszip/dist/jszip.min.js'}
- if(Object.hasOwn(lib,url)){
- let src=fs.readFileSync(path.join(base,lib[url]),'utf8')
- if(url==='/decoder.js')src=stripTypeScriptTypes(src,{mode:'transform'})
- res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8'});return res.end(src)
- }
- if(['/','/app.js','/model.js','/style.css'].includes(url)){
- const file=url==='/'?'index.html':url.slice(1)
- const content=fs.readFileSync(path.join(base,file))
- res.writeHead(200,{'Content-Type':({'html':'text/html','css':'text/css','js':'text/javascript'})[file.split('.')[1]]+'; charset=utf-8','Cache-Control':'no-store'})
- return res.end(content)
- }
- if(url!=='/projects')return reply('无此页面',404)
- if(req.method==='GET')return reply(fs.readdirSync(root).filter(idOK).flatMap(id=>{
- const [rev]=versions(id)
- if(!rev)return []
- try{return [{id,rev,name:get(id,rev).name}]}catch{return [{id,rev,name:'版本损坏，请恢复上一版'}]}
- }))
- if(req.method!=='POST'||req.headers['content-type']!=='application/json')return reply('请求类型错误',400)
- let raw=''
- req.setEncoding('utf8')
- for await(const chunk of req){raw+=chunk;if(raw.length>4000000)return reply('内容过大',413)}
- const {id,rev,data,read}=JSON.parse(raw)
- if(id!==undefined&&!idOK(id))return reply('无效编号',400)
- const list=id?versions(id):[], current=list[0]||0
- if(read)return reply({id,rev:current,data:get(id,list.includes(read)?read:current),versions:list})
- if(!valid(data))return reply('检查名称、台词与落点，出生点和角色须分开且可通行',422)
- if(rev!==current)return reply('其他窗口已保存更新，请导出草稿后重新打开',409)
- const key=id??randomUUID(),dir=path.join(root,key)
- if(!id)fs.mkdirSync(dir)
- const tmp=path.join(dir,randomUUID()+'.tmp')
- fs.writeFileSync(tmp,JSON.stringify(data),{flag:'wx',flush:true})
- fs.renameSync(tmp,path.join(dir,(current+1)+'.json'))
- reply({id:key,rev:current+1,data,versions:[current+1,...list]})
- }catch{reply('读写失败，请检查工程文件与磁盘空间',500)}
- })
- return server.listen(port,'127.0.0.1')
-}
-if(process.argv[1]===fileURLToPath(import.meta.url)){
- const server=serve(path.join(base,'projects'),4178)
- server.on('listening',()=>{
- const url='http://127.0.0.1:4178'
- console.log(url)
- if(process.argv.includes('--open'))spawn('explorer.exe',[url])
- })
+import { fileURLToPath } from 'node:url'
+import { spawn } from 'node:child_process'
+import {
+  createProjectRepository,
+  StorageError,
+  DEFAULT_MAX_OBJECT_BYTES
+} from './src/storage/repository.js'
+
+const base = path.dirname(fileURLToPath(import.meta.url))
+const MAX_JSON_BYTES = 4_000_000
+const OBJECT_ROUTE_RE = /^\/projects\/([^/]+)\/objects\/([^/]+)$/
+
+function readBodyBuffer(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = []
+    let total = 0
+    let done = false
+
+    req.on('data', chunk => {
+      if (done) return
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+      total += buf.length
+      if (total > maxBytes) {
+        done = true
+        req.pause()
+        reject(new StorageError(413, 'PAYLOAD_TOO_LARGE', '内容过大', [
+          { path: 'body', reason: 'payload_too_large' }
+        ]))
+        return
+      }
+      chunks.push(buf)
+    })
+    req.on('end', () => {
+      if (done) return
+      done = true
+      resolve(Buffer.concat(chunks, total))
+    })
+    req.on('error', err => {
+      if (done) return
+      done = true
+      reject(err)
+    })
+  })
 }
 
+export function serve(root, port = 0, options = {}) {
+  const repo = createProjectRepository(root, options)
+  const maxObjectBytes = options.maxObjectBytes ?? DEFAULT_MAX_OBJECT_BYTES
+
+  const lib = {
+    '/decoder.js': 'decoder.ts',
+    '/xnb.js': 'node_modules/xnb/dist/xnb.module.js',
+    '/zip.js': 'node_modules/jszip/dist/jszip.min.js'
+  }
+  const staticFiles = {
+    '/': 'index.html',
+    '/app.js': 'app.js',
+    '/model.js': 'model.js',
+    '/style.css': 'style.css',
+    '/src/core/hash.js': 'src/core/hash.js',
+    '/src/core/schema.js': 'src/core/schema.js',
+    '/src/core/migrate.js': 'src/core/migrate.js',
+    '/src/ui/session.js': 'src/ui/session.js'
+  }
+
+  const server = http.createServer(async (req, res) => {
+    const reply = (data, status = 200) => {
+      res.writeHead(status, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store'
+      })
+      res.end(JSON.stringify(data))
+    }
+    const replyError = err => {
+      if (err instanceof StorageError) {
+        return reply(err.toJSON(), err.status)
+      }
+      return reply(
+        {
+          code: 'INTERNAL_ERROR',
+          message: '读写失败，请检查工程文件与磁盘空间',
+          issues: []
+        },
+        500
+      )
+    }
+
+    try {
+      const host = '127.0.0.1:' + server.address().port
+      if (
+        req.headers.host !== host ||
+        (req.headers.origin && req.headers.origin !== 'http://' + host)
+      ) {
+        return reply({ code: 'FORBIDDEN_ORIGIN', message: '来源错误', issues: [] }, 403)
+      }
+
+      const rawUrl = req.url || '/'
+      if (Object.hasOwn(lib, rawUrl)) {
+        let src = fs.readFileSync(path.join(base, lib[rawUrl]), 'utf8')
+        if (rawUrl === '/decoder.js') src = stripTypeScriptTypes(src, { mode: 'transform' })
+        res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
+        return res.end(src)
+      }
+      if (Object.hasOwn(staticFiles, rawUrl)) {
+        const file = staticFiles[rawUrl]
+        const content = fs.readFileSync(path.join(base, file))
+        const ext = path.extname(file).slice(1)
+        const mime = { html: 'text/html', css: 'text/css', js: 'text/javascript' }[ext]
+        res.writeHead(200, {
+          'Content-Type': mime + '; charset=utf-8',
+          'Cache-Control': 'no-store'
+        })
+        return res.end(content)
+      }
+
+      // Reject raw traversal or backslash attempts before URL parsing
+      if (/(?:\.\.|\\|%2e|%2f|%5c)/i.test(rawUrl)) {
+        return reply({ code: 'NOT_FOUND', message: '无此页面', issues: [] }, 404)
+      }
+
+      const parsedUrl = new URL(rawUrl, 'http://' + host)
+      const pathname = parsedUrl.pathname
+
+      // Binary object store routes: PUT/GET /projects/<id>/objects/<sha256>
+      const objMatch = OBJECT_ROUTE_RE.exec(pathname)
+      if (objMatch) {
+        const [, projectId, sha256] = objMatch
+        if (req.method === 'PUT') {
+          const bytes = await readBodyBuffer(req, maxObjectBytes)
+          const contentType = req.headers['content-type'] || 'application/octet-stream'
+          const saved = await repo.putObject(projectId, sha256, bytes, contentType)
+          return reply(saved, 200)
+        }
+        if (req.method === 'GET') {
+          const obj = await repo.getObject(projectId, sha256)
+          res.writeHead(200, {
+            'Content-Type': obj.contentType,
+            'Content-Length': String(obj.size),
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff'
+          })
+          return res.end(obj.bytes)
+        }
+        return reply({ code: 'METHOD_NOT_ALLOWED', message: '请求方法不支持', issues: [] }, 405)
+      }
+
+      if (pathname !== '/projects') {
+        return reply({ code: 'NOT_FOUND', message: '无此页面', issues: [] }, 404)
+      }
+
+      if (req.method === 'GET') {
+        return reply(await repo.listProjects(), 200)
+      }
+
+      const mediaType = String(req.headers['content-type'] || '')
+        .split(';')[0]
+        .trim()
+        .toLowerCase()
+      if (req.method !== 'POST' || mediaType !== 'application/json') {
+        return reply({ code: 'BAD_REQUEST', message: '请求类型错误', issues: [] }, 400)
+      }
+
+      const bodyBuf = await readBodyBuffer(req, MAX_JSON_BYTES)
+      let payload
+      try {
+        payload = JSON.parse(bodyBuf.toString('utf8'))
+      } catch {
+        return reply({ code: 'INVALID_JSON', message: '请求 JSON 格式无效', issues: [] }, 400)
+      }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return reply({ code: 'INVALID_PAYLOAD', message: '请求体必须是 JSON 对象', issues: [] }, 400)
+      }
+
+      if (Object.hasOwn(payload, 'read') && payload.read !== undefined && payload.read !== false) {
+        const result = await repo.readVersion(payload.id, payload.read)
+        return reply(result, 200)
+      }
+
+      const saved = await repo.saveVersion({
+        id: payload.id,
+        rev: payload.rev,
+        data: payload.data
+      })
+      return reply(saved, 200)
+    } catch (err) {
+      return replyError(err)
+    }
+  })
+
+  server.repo = repo
+  return server.listen(port, '127.0.0.1')
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const server = serve(path.join(base, 'projects'), 4178)
+  server.on('listening', () => {
+    const url = 'http://127.0.0.1:4178'
+    console.log(url)
+    if (process.argv.includes('--open')) spawn('explorer.exe', [url])
+  })
+}

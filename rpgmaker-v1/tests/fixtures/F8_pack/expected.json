@@ -1,0 +1,20 @@
+{
+  "format": "packforge-resource/2",
+  "manifestFileCount": 8,
+  "counts": {
+    "assets": 2,
+    "maps": 2,
+    "characters": 2,
+    "events": 1
+  },
+  "mutualDoorLoopMaps": [
+    "map_ferry",
+    "map_indoor"
+  ],
+  "faultCaseCount": 8,
+  "forbiddenLeaks": [
+    "SYNTHETIC_SOURCE_TEXT_DO_NOT_EXPORT",
+    "PRIVATE_EDITOR_NOTE_DO_NOT_EXPORT",
+    "VIRTUAL_SECRET_TOKEN_0000"
+  ]
+}

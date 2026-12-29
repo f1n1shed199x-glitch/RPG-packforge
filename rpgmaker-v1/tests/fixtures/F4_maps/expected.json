@@ -1,0 +1,37 @@
+{
+  "narrow5x6": {
+    "width": 5,
+    "height": 6,
+    "cellCount": 30,
+    "row1FirstIndex": 5,
+    "middleCellSampleIndex": 2,
+    "hasFrame0At0": true
+  },
+  "wide129x6": {
+    "width": 129,
+    "height": 6,
+    "cellCount": 774,
+    "row1FirstIndex": 129,
+    "middleCellSampleIndex": 64,
+    "hasFrame0At0": true
+  },
+  "linkedMapsCount": 2,
+  "layersPerLinkedMap": 2,
+  "roundTrip": {
+    "ferryDoorAt": {
+      "x": 3,
+      "y": 2
+    },
+    "arrivesIndoorAt": {
+      "mapId": "map_indoor",
+      "x": 1,
+      "y": 1
+    },
+    "returnArrivesFerryAt": {
+      "mapId": "map_ferry",
+      "x": 2,
+      "y": 2
+    }
+  },
+  "faultDoorCount": 3
+}

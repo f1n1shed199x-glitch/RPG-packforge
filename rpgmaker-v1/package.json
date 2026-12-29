@@ -7,6 +7,14 @@
   "name": "packforge-studio",
   "scripts": {
     "start": "node server.js",
-    "test": "node checks.js"
+    "test": "node scripts/run-tests.mjs",
+    "test:unit": "node scripts/run-tests.mjs unit",
+    "test:storage": "node scripts/run-tests.mjs storage",
+    "test:convert": "node scripts/run-tests.mjs convert",
+    "test:browser": "node scripts/run-tests.mjs browser",
+    "test:task": "node scripts/run-task-test.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.66.1"
   }
 }

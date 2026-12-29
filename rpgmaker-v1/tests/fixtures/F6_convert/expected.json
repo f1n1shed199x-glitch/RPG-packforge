@@ -1,0 +1,91 @@
+{
+  "texture5x5": {
+    "width": 5,
+    "height": 5,
+    "compression": "uncompressed",
+    "surfaceFormat": "Color(PremultipliedRGBA8)",
+    "sha256": "ec88dab19d78744efce11e1c56ae36cd91a54a642d786d544dc69988f4b6dccb",
+    "rawPremultipliedCenter": [
+      120,
+      60,
+      160,
+      170
+    ],
+    "pixels": {
+      "topLeft": [
+        255,
+        0,
+        0,
+        255
+      ],
+      "topRight": [
+        0,
+        255,
+        0,
+        255
+      ],
+      "bottomLeft": [
+        0,
+        0,
+        255,
+        255
+      ],
+      "bottomRight": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "center": [
+        180,
+        90,
+        240,
+        170
+      ]
+    }
+  },
+  "tbinMap": {
+    "id": "SampleFerryMap",
+    "width": 3,
+    "height": 3,
+    "tileWidth": 16,
+    "tileHeight": 16,
+    "tileSheetImageSource": "spring_outdoorsTileSheet",
+    "layerId": "Back",
+    "staticTiles": [
+      {
+        "x": 0,
+        "y": 0,
+        "tileIndex": 0
+      },
+      {
+        "x": 1,
+        "y": 0,
+        "tileIndex": 1
+      }
+    ],
+    "rawTbinSha256": "f3257b81a5c8e5028d82021a6463f770fc76356fc6643da0c57c29104e5b777d",
+    "wrappedXnbSha256": "4b3e69280c451cc70feccb24e0f04f0126ac16e74d00d6c8c039479ea1c1c2cd"
+  },
+  "seasonConflict": {
+    "springSha256": "b5c8187453780be85358e69626d2e66c2d13c50a97d7ce0165889b92dfcad8bc",
+    "summerSha256": "3f6f372a9c116fd799b31326095690418814bd621dc59bf7fd0e5a5caf7bd7e8"
+  },
+  "faults": [
+    {
+      "path": "fault_truncated.xnb",
+      "reason": "truncated_xnb"
+    },
+    {
+      "path": "fault_unknown_reader.xnb",
+      "reason": "unsupported_reader"
+    }
+  ],
+  "unverifiedRealCompressionSamples": [
+    "LZX",
+    "LZ4",
+    "DXT1",
+    "DXT3",
+    "DXT5"
+  ]
+}

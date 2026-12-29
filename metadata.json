@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "RPG packforge",
+  "description": "RPG packforge 像素素材、地图绘改与资源包开发工坊",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

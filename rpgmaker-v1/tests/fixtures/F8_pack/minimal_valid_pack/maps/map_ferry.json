@@ -1,0 +1,159 @@
+{
+  "id": "map_ferry",
+  "name": "渡口",
+  "width": 4,
+  "height": 4,
+  "tileWidth": 16,
+  "tileHeight": 16,
+  "layers": [
+    {
+      "id": "layer_ground",
+      "name": "地面",
+      "visible": true,
+      "locked": false,
+      "cells": [
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a1",
+          "frameId": "frame_a1_0",
+          "h": false,
+          "v": false,
+          "d": false
+        }
+      ]
+    }
+  ],
+  "collision": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "objects": [
+    {
+      "id": "door_1",
+      "kind": "door",
+      "x": 3,
+      "y": 2,
+      "targetMapId": "map_indoor",
+      "targetX": 1,
+      "targetY": 1
+    }
+  ]
+}

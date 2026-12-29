@@ -1,0 +1,142 @@
+{
+  "encoding": "utf-8",
+  "lineEnding": "CRLF",
+  "utf16Length": 24043,
+  "byteLength": 65991,
+  "sha256": "2b981e039b1eae874f0694ee06e01280da08fa71f425ed5fef82c55dd4332a81",
+  "containsEmoji": [
+    "⛴️",
+    "🌿"
+  ],
+  "markers": {
+    "mark12000": {
+      "start": 12000,
+      "end": 12014,
+      "text": "[[MARK_12000]]"
+    },
+    "mark14000": {
+      "start": 14000,
+      "end": 14014,
+      "text": "[[MARK_14000]]"
+    },
+    "mark24000": {
+      "start": 24000,
+      "end": 24014,
+      "text": "[[MARK_24000]]"
+    },
+    "markEnd": {
+      "start": 24028,
+      "end": 24040,
+      "text": "[[MARK_END]]"
+    }
+  },
+  "characters": [
+    {
+      "id": "char_linzhou_ferryman",
+      "name": "林舟",
+      "aliases": [
+        "阿舟"
+      ],
+      "role": "摆渡人",
+      "evidence": [
+        {
+          "start": 15,
+          "end": 31,
+          "text": "渡口的林舟，乳名阿舟，是摆渡人。"
+        }
+      ]
+    },
+    {
+      "id": "char_linzhou_apothecary",
+      "name": "林舟",
+      "aliases": [],
+      "role": "药师",
+      "pendingConflict": {
+        "field": "role",
+        "values": [
+          "药师",
+          "铁匠"
+        ],
+        "evidence": [
+          {
+            "start": 31,
+            "end": 47,
+            "text": "北镇另有一位同名的林舟，是药师。"
+          },
+          {
+            "start": 120,
+            "end": 134,
+            "text": "北镇林舟实为铁匠，并非药师。"
+          }
+        ]
+      }
+    }
+  ],
+  "events": [
+    {
+      "id": "evt_first_meeting",
+      "title": "渡口初遇",
+      "kind": "history",
+      "time": {
+        "type": "exact",
+        "raw": "三月初",
+        "year": null
+      },
+      "participants": [
+        "char_linzhou_ferryman",
+        "char_linzhou_apothecary"
+      ],
+      "evidence": [
+        {
+          "start": 66,
+          "end": 80,
+          "text": "三月初，阿舟在渡口遇见药师。"
+        }
+      ]
+    },
+    {
+      "id": "evt_parting",
+      "title": "次日分别",
+      "kind": "history",
+      "time": {
+        "type": "relative",
+        "raw": "次日",
+        "anchorId": "evt_first_meeting",
+        "offsetDays": 1
+      },
+      "participants": [
+        "char_linzhou_ferryman",
+        "char_linzhou_apothecary"
+      ],
+      "evidence": [
+        {
+          "start": 80,
+          "end": 88,
+          "text": "次日，两人分别。"
+        }
+      ]
+    },
+    {
+      "id": "evt_return",
+      "title": "药师独自返回",
+      "kind": "history",
+      "time": {
+        "type": "relative",
+        "raw": "数年后",
+        "anchorId": "evt_parting",
+        "offsetDays": null,
+        "unquantified": true
+      },
+      "participants": [
+        "char_linzhou_apothecary"
+      ],
+      "evidence": [
+        {
+          "start": 88,
+          "end": 99,
+          "text": "数年后，药师独自返回。"
+        }
+      ]
+    }
+  ]
+}

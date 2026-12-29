@@ -1,0 +1,103 @@
+{
+  "id": "map_indoor",
+  "name": "室内",
+  "width": 3,
+  "height": 3,
+  "tileWidth": 16,
+  "tileHeight": 16,
+  "layers": [
+    {
+      "id": "layer_floor",
+      "name": "地板",
+      "visible": true,
+      "locked": false,
+      "cells": [
+        {
+          "assetId": "asset_a2",
+          "frameId": "frame_a2_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a2",
+          "frameId": "frame_a2_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a2",
+          "frameId": "frame_a2_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a2",
+          "frameId": "frame_a2_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a2",
+          "frameId": "frame_a2_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a2",
+          "frameId": "frame_a2_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a2",
+          "frameId": "frame_a2_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a2",
+          "frameId": "frame_a2_0",
+          "h": false,
+          "v": false,
+          "d": false
+        },
+        {
+          "assetId": "asset_a2",
+          "frameId": "frame_a2_0",
+          "h": false,
+          "v": false,
+          "d": false
+        }
+      ]
+    }
+  ],
+  "collision": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "objects": [
+    {
+      "id": "door_2",
+      "kind": "door",
+      "x": 1,
+      "y": 1,
+      "targetMapId": "map_ferry",
+      "targetX": 2,
+      "targetY": 2
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 本次只新增开发任务书，未修改应用代码，未执行工单或重新运行应用测试。
-在 D:\用户文件\ChatGPT\rpgmaker-v1 通过 PowerShell here-string 管道将检查任务书.cjs 的内容输入 node，退出码 0。
+在 D:\用户文件\ChatGPT\RPG packforge-v1 通过 PowerShell here-string 管道将检查任务书.cjs 的内容输入 node，退出码 0。
 原始输出 { cards: 43, original: 33, links: 219, files: 49 }
 核对了进度行唯一性、卡片标题、前置顺序、旧编号覆盖、Markdown 文件相对链接和替换字符。未验证外部接收方或实现可用性。
 复查命令 node 开发任务书/检查任务书.cjs

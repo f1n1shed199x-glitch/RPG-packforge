@@ -1,0 +1,89 @@
+{
+  "validFiles": [
+    {
+      "path": "dir_a/草地.png",
+      "width": 16,
+      "height": 16,
+      "topLeftRgba": [
+        255,
+        0,
+        0,
+        255
+      ],
+      "sha256": "6091a9689ecf6339bee731c25f2eda989c085bc0b6ff840a4e1f97a060cb2997",
+      "size": 88
+    },
+    {
+      "path": "dir_b/草地.png",
+      "width": 16,
+      "height": 16,
+      "topLeftRgba": [
+        0,
+        0,
+        255,
+        255
+      ],
+      "sha256": "39f8e056ba11a2a5245634b67c04c258bf76ac7ae94225970624e69f5f9e13fa",
+      "size": 88
+    },
+    {
+      "path": "dir_a/石头.png",
+      "width": 16,
+      "height": 16,
+      "topLeftRgba": [
+        96,
+        96,
+        96,
+        255
+      ],
+      "sha256": "fa498ffa0ea515871dbde2c9dae8e968c329409ee4be325a6fa4bbd3e3723df0",
+      "size": 88
+    },
+    {
+      "path": "dir_b/石头副本.png",
+      "width": 16,
+      "height": 16,
+      "topLeftRgba": [
+        96,
+        96,
+        96,
+        255
+      ],
+      "sha256": "fa498ffa0ea515871dbde2c9dae8e968c329409ee4be325a6fa4bbd3e3723df0",
+      "size": 88
+    },
+    {
+      "path": "dir_a/草地!.png",
+      "width": 16,
+      "height": 16,
+      "topLeftRgba": [
+        255,
+        255,
+        0,
+        255
+      ],
+      "sha256": "8fed17149316903534beac6870ed11d3e9cdf91e44be67a8da7aa5254d74a4a2",
+      "size": 88
+    }
+  ],
+  "faultFiles": [
+    {
+      "path": "fault_truncated.png",
+      "reason": "truncated_png",
+      "size": 20
+    },
+    {
+      "path": "fault_fake.png",
+      "reason": "invalid_png_signature",
+      "size": 20
+    }
+  ],
+  "sameNameDifferentPixels": [
+    "dir_a/草地.png",
+    "dir_b/草地.png"
+  ],
+  "sameContentDifferentName": [
+    "dir_a/石头.png",
+    "dir_b/石头副本.png"
+  ]
+}
