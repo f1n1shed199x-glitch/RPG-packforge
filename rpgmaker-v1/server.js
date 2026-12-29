@@ -9,10 +9,17 @@ import {
   StorageError,
   DEFAULT_MAX_OBJECT_BYTES
 } from './src/storage/repository.js'
+import {
+  exportProjectBackup,
+  inspectBackupZip,
+  restoreBackupZip,
+  DEFAULT_MAX_BACKUP_ZIP_BYTES
+} from './src/storage/backup.js'
 
 const base = path.dirname(fileURLToPath(import.meta.url))
 const MAX_JSON_BYTES = 4_000_000
 const OBJECT_ROUTE_RE = /^\/projects\/([^/]+)\/objects\/([^/]+)$/
+const BACKUP_ROUTE_RE = /^\/projects\/([^/]+)\/backup$/
 
 function readBodyBuffer(req, maxBytes) {
   return new Promise((resolve, reject) => {
@@ -50,6 +57,14 @@ function readBodyBuffer(req, maxBytes) {
 export function serve(root, port = 0, options = {}) {
   const repo = createProjectRepository(root, options)
   const maxObjectBytes = options.maxObjectBytes ?? DEFAULT_MAX_OBJECT_BYTES
+  const maxBackupZipBytes = options.maxBackupZipBytes ?? DEFAULT_MAX_BACKUP_ZIP_BYTES
+  const backupOptions = {
+    maxZipBytes: maxBackupZipBytes,
+    maxUncompressedBytes: options.maxBackupUncompressedBytes,
+    maxEntryBytes: options.maxBackupEntryBytes,
+    maxEntries: options.maxBackupEntries,
+    hooks: options.hooks
+  }
 
   const lib = {
     '/decoder.js': 'decoder.ts',
@@ -64,7 +79,8 @@ export function serve(root, port = 0, options = {}) {
     '/src/core/hash.js': 'src/core/hash.js',
     '/src/core/schema.js': 'src/core/schema.js',
     '/src/core/migrate.js': 'src/core/migrate.js',
-    '/src/ui/session.js': 'src/ui/session.js'
+    '/src/ui/session.js': 'src/ui/session.js',
+    '/src/ui/projects.js': 'src/ui/projects.js'
   }
 
   const server = http.createServer(async (req, res) => {
@@ -146,6 +162,59 @@ export function serve(root, port = 0, options = {}) {
           return res.end(obj.bytes)
         }
         return reply({ code: 'METHOD_NOT_ALLOWED', message: '请求方法不支持', issues: [] }, 405)
+      }
+
+      // Project backup export route: GET /projects/<id>/backup?history=0|1
+      const backupMatch = BACKUP_ROUTE_RE.exec(pathname)
+      if (backupMatch) {
+        if (req.method !== 'GET') {
+          return reply({ code: 'METHOD_NOT_ALLOWED', message: '请求方法不支持', issues: [] }, 405)
+        }
+        const projectId = backupMatch[1]
+        const historyParam = parsedUrl.searchParams.get('history')
+        const includeHistory = historyParam !== '0' && historyParam !== 'false'
+        const revParam = parsedUrl.searchParams.get('rev')
+        let rev = true
+        if (revParam !== null && revParam !== '') {
+          const parsedRev = Number(revParam)
+          if (!Number.isInteger(parsedRev) || parsedRev < 1) {
+            return reply({ code: 'INVALID_REVISION', message: '无效的备份版本号', issues: [] }, 400)
+          }
+          rev = parsedRev
+        }
+        const exported = await exportProjectBackup(repo, projectId, { includeHistory, rev })
+        res.writeHead(200, {
+          'Content-Type': 'application/zip',
+          'Content-Length': String(exported.zipBuffer.length),
+          'Content-Disposition': `attachment; filename="${exported.filename}"`,
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Backup-Format': exported.meta.format,
+          'X-Backup-Source-Rev': String(exported.meta.sourceRev)
+        })
+        return res.end(exported.zipBuffer)
+      }
+
+      // Backup inspection & isolated restore routes
+      if (pathname === '/projects/backup/inspect' || pathname === '/projects/backup/restore') {
+        if (req.method !== 'POST') {
+          return reply({ code: 'METHOD_NOT_ALLOWED', message: '请求方法不支持', issues: [] }, 405)
+        }
+        const zipBytes = await readBodyBuffer(req, maxBackupZipBytes)
+        if (pathname === '/projects/backup/inspect') {
+          const inspected = await inspectBackupZip(zipBytes, backupOptions)
+          return reply(
+            {
+              ok: inspected.canRestore,
+              canRestore: inspected.canRestore,
+              summary: inspected.summary,
+              missingObjects: inspected.missingObjects
+            },
+            200
+          )
+        }
+        const restored = await restoreBackupZip(repo, zipBytes, backupOptions)
+        return reply(restored, 200)
       }
 
       if (pathname !== '/projects') {

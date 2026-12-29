@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const allSuites = ['unit', 'storage', 'convert', 'browser', 'B01', 'B02', 'B03', 'B04', 'B05', 'B06']
+const allSuites = ['unit', 'storage', 'convert', 'browser', 'B01', 'B02', 'B03', 'B04', 'B05', 'B06', 'B07']
 const requested = process.argv.slice(2)
 const suites = requested.length ? requested : allSuites
 
@@ -27,7 +27,7 @@ for (const suite of suites) {
   files.push(...matched)
 }
 
-const result = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...files], {
+const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=spec', ...files], {
   cwd: root,
   stdio: 'inherit',
   env: process.env

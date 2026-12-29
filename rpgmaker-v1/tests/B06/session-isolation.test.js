@@ -29,7 +29,7 @@ async function postJson(url, body) {
   return { status: res.status, body: await res.json() }
 }
 
-function makeRichV2Document() {
+function makeRichV2Bundle() {
   const v1 = create('渡口初版', true)
   const migrated = migrateV1(v1)
   assert.equal(migrated.ok, true)
@@ -58,7 +58,7 @@ function makeRichV2Document() {
   doc.activities.push({ id: 'act_1', kind: 'note', text: '保留活动记录' })
   doc.extensions.customMeta = { keep: true, nested: [1, 2, 3], tag: 'v2-only' }
   assert.equal(validateDocument(doc).ok, true)
-  return doc
+  return { doc, objects: migrated.objects }
 }
 
 test('B06-1 会话模块单元测试：任务令牌、保存中编辑保脏、保存不清空撤销栈、跨工程撤销清空与 v2 无损编辑', () => {
@@ -104,7 +104,7 @@ test('B06-1 会话模块单元测试：任务令牌、保存中编辑保脏、�
   assert.equal(session.state.doc.name, '工程B')
 
   // v2 只读字段无损编辑
-  const richV2 = makeRichV2Document()
+  const { doc: richV2 } = makeRichV2Bundle()
   const editedV2 = applyEditableField(richV2, 'name', '新v2名')
   assert.equal(validateAnyProjectDoc(editedV2).ok, true)
   assert.equal(editedV2.name, '新v2名')
@@ -347,13 +347,37 @@ test('B06-5 真实浏览器：加载与重存 v2 工程必须只读保留所有�
   const existedBefore = fs.existsSync(realProjectsDir)
 
   await withBrowserSession(async ({ page: p, url, root }) => {
-    const richV2 = makeRichV2Document()
-    const created = await postJson(url, { rev: 0, data: richV2 })
-    assert.equal(created.status, 200)
-    const idV2 = created.body.id
+    const { doc: richV2, objects } = makeRichV2Bundle()
+    // 严格遵守 B05 数据完整性：先创建空 v2 骨架，上传全部引用素材对象，再保存 richV2
+    const seed = await postJson(url, {
+      rev: 0,
+      data: {
+        format: 2,
+        name: richV2.name,
+        assets: [],
+        maps: [],
+        characters: [],
+        events: [],
+        sources: [],
+        activities: [],
+        extensions: {}
+      }
+    })
+    assert.equal(seed.status, 200)
+    const idV2 = seed.body.id
+    for (const [sha256, bytes] of objects.entries()) {
+      const up = await fetch(`${url}/projects/${idV2}/objects/${sha256}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: bytes
+      })
+      assert.equal(up.status, 200)
+    }
+    const savedRich = await postJson(url, { id: idV2, rev: 1, data: richV2 })
+    assert.equal(savedRich.status, 200)
 
     await p.goto(url)
-    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('已保存 · v1'))
+    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('已保存 · v2'))
 
     // 验证界面识别 v2 并展示只读保留提示，且禁用了旧 v1 专属画笔/试玩按钮
     assert.equal(await p.locator('#v2Notice').isVisible(), true)
@@ -363,33 +387,33 @@ test('B06-5 真实浏览器：加载与重存 v2 工程必须只读保留所有�
     assert.equal(await p.inputValue('#name'), '渡口初版')
     assert.equal(await p.inputValue('#actor'), richV2.characters[0].name)
 
-    // 编辑当前界面支持的 v2 字段（世界名与角色名）并保存为 v2
+    // 编辑当前界面支持的 v2 字段（世界名与角色名）并保存为 v3
     await p.fill('#name', '渡口v2已改名')
     await p.fill('#actor', '老渡夫')
     await p.click('#save')
-    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('已保存 · v2'))
+    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('已保存 · v3'))
 
-    // 直接从磁盘读取 1.json 与 2.json，验证所有未支持字段逐项无损保留
-    const v1Disk = JSON.parse(fs.readFileSync(path.join(root, idV2, '1.json'), 'utf8'))
+    // 直接从磁盘读取 2.json 与 3.json，验证所有未支持字段逐项无损保留
     const v2Disk = JSON.parse(fs.readFileSync(path.join(root, idV2, '2.json'), 'utf8'))
-    assert.equal(v2Disk.format, 2)
-    assert.equal(v2Disk.name, '渡口v2已改名')
-    assert.equal(v2Disk.characters[0].name, '老渡夫')
-    assert.deepEqual(v2Disk.assets, v1Disk.assets)
-    assert.deepEqual(v2Disk.maps, v1Disk.maps)
-    assert.deepEqual(v2Disk.events, v1Disk.events)
-    assert.deepEqual(v2Disk.sources, v1Disk.sources)
-    assert.deepEqual(v2Disk.activities, v1Disk.activities)
-    assert.deepEqual(v2Disk.extensions, v1Disk.extensions)
-    assert.deepEqual(v2Disk.characters[0].aliases, v1Disk.characters[0].aliases)
-    assert.equal(v2Disk.characters[0].hiddenSecret, v1Disk.characters[0].hiddenSecret)
-    assert.deepEqual(v2Disk.characters[0].relationships, v1Disk.characters[0].relationships)
+    const v3Disk = JSON.parse(fs.readFileSync(path.join(root, idV2, '3.json'), 'utf8'))
+    assert.equal(v3Disk.format, 2)
+    assert.equal(v3Disk.name, '渡口v2已改名')
+    assert.equal(v3Disk.characters[0].name, '老渡夫')
+    assert.deepEqual(v3Disk.assets, v2Disk.assets)
+    assert.deepEqual(v3Disk.maps, v2Disk.maps)
+    assert.deepEqual(v3Disk.events, v2Disk.events)
+    assert.deepEqual(v3Disk.sources, v2Disk.sources)
+    assert.deepEqual(v3Disk.activities, v2Disk.activities)
+    assert.deepEqual(v3Disk.extensions, v2Disk.extensions)
+    assert.deepEqual(v3Disk.characters[0].aliases, v2Disk.characters[0].aliases)
+    assert.equal(v3Disk.characters[0].hiddenSecret, v2Disk.characters[0].hiddenSecret)
+    assert.deepEqual(v3Disk.characters[0].relationships, v2Disk.characters[0].relationships)
 
     // 验证“工程备份”导出完整 v2 JSON 无丢字段
     const waitExport = p.waitForEvent('download')
     await p.click('#exportBtn')
     const exportedV2 = JSON.parse(fs.readFileSync(await (await waitExport).path(), 'utf8'))
-    assert.deepEqual(exportedV2, v2Disk)
+    assert.deepEqual(exportedV2, v3Disk)
 
     // 验证无人物的纯 v2 工程：角色/台词只读且重存不会伪造人物数组
     const emptyCharsV2 = {
@@ -418,14 +442,18 @@ test('B06-5 真实浏览器：加载与重存 v2 工程必须只读保留所有�
     assert.deepEqual(emptySaved.characters, [])
     assert.deepEqual(emptySaved.extensions, { customFlag: 'untouched' })
 
-    // 验证保留旧 v1 备份导入入口：通过 #file 导入旧 format 1 JSON 创建新工程
+    // 验证保留旧 v1 备份导入入口：通过 #file 导入旧 format 1 JSON 创建新工程，并等待切换完成
     const legacyBackup = create('旧备份世界', true)
     await p.setInputFiles('#file', {
       name: 'legacy-v1.json',
       mimeType: 'application/json',
       buffer: Buffer.from(JSON.stringify(legacyBackup), 'utf8')
     })
-    await p.waitForFunction(() => document.querySelector('#name').value === '旧备份世界')
+    await p.waitForFunction(() =>
+      document.querySelector('#name').value === '旧备份世界' &&
+      document.querySelector('#status').textContent.includes('已保存 · v1') &&
+      document.querySelectorAll('#projects option').length === 3
+    )
     assert.equal(await p.locator('#v2Notice').isVisible(), false)
     assert.equal(await p.locator('#bundle').isDisabled(), false)
   })

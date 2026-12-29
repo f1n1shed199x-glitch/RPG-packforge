@@ -466,6 +466,64 @@ export function createProjectRepository(root, options = {}) {
     }
   }
 
+  function collectReferencedObjectRefs(doc) {
+    if (!doc || doc.format !== 2 || !Array.isArray(doc.assets)) return []
+    const refs = []
+    for (const asset of doc.assets) {
+      if (!asset || typeof asset !== 'object') continue
+      const byHash = new Map()
+      for (const field of ['sourceHash', 'currentHash']) {
+        const h = asset[field]
+        if (typeof h !== 'string' || !SHA256_RE.test(h)) continue
+        if (!byHash.has(h)) byHash.set(h, [])
+        byHash.get(h).push(field)
+      }
+      for (const [sha256, fields] of byHash.entries()) {
+        refs.push({
+          assetId: asset.id,
+          assetName: asset.name ?? asset.id,
+          fields,
+          sha256
+        })
+      }
+    }
+    return refs
+  }
+
+  async function verifyReferencedObjects(id, doc) {
+    const refs = collectReferencedObjectRefs(doc)
+    if (!refs.length) return []
+    const statusCache = new Map()
+    const missing = []
+    for (const ref of refs) {
+      let check = statusCache.get(ref.sha256)
+      if (!check) {
+        const { filePath } = assertObjectPath(id, ref.sha256)
+        try {
+          const bytes = await fsp.readFile(filePath)
+          check = sha256Buffer(bytes) === ref.sha256
+            ? { ok: true }
+            : { ok: false, reason: 'corrupted_object' }
+        } catch (err) {
+          check = err && err.code === 'ENOENT'
+            ? { ok: false, reason: 'missing_object' }
+            : { ok: false, reason: 'unreadable_object' }
+        }
+        statusCache.set(ref.sha256, check)
+      }
+      if (!check.ok) {
+        missing.push({
+          assetId: ref.assetId,
+          assetName: ref.assetName,
+          fields: ref.fields,
+          sha256: ref.sha256,
+          reason: check.reason
+        })
+      }
+    }
+    return missing
+  }
+
   async function listProjects() {
     if (hooks.beforeListProjects) {
       try {
@@ -500,16 +558,29 @@ export function createProjectRepository(root, options = {}) {
         await inspectProjectVersions(id, versions)
 
       const headDamaged = headDoc === null
+      const refDoc = headDoc ?? latestValidDoc
+      const missingObjects = refDoc ? await verifyReferencedObjects(id, refDoc) : []
+      const incomplete = missingObjects.length > 0
+      const missingWarn = incomplete
+        ? `缺少 ${missingObjects.length} 份素材二进制文件：${missingObjects.map(m => m.assetName).join('、')}`
+        : null
+
       let name
       let warning = null
       if (!headDamaged) {
-        name = headDoc.name
+        name = incomplete ? `${headDoc.name}（缺 ${missingObjects.length} 份素材）` : headDoc.name
+        const parts = []
         if (damagedVersions.length) {
-          warning = `已跳过 ${damagedVersions.length} 个损坏历史版本：${damagedVersions.map(v => 'v' + v).join('、')}`
+          parts.push(`已跳过 ${damagedVersions.length} 个损坏历史版本：${damagedVersions.map(v => 'v' + v).join('、')}`)
         }
+        if (missingWarn) parts.push(missingWarn)
+        warning = parts.length ? parts.join('；') : null
       } else if (latestValidDoc) {
         name = `${latestValidDoc.name}（最新 v${headRev} 损坏，可恢复 v${latestValidRev}）`
-        warning = `最新 v${headRev} 已损坏，已跳过坏版本，可恢复至 v${latestValidRev}`
+        warning = [
+          `最新 v${headRev} 已损坏，已跳过坏版本，可恢复至 v${latestValidRev}`,
+          missingWarn
+        ].filter(Boolean).join('；')
       } else {
         name = `版本 v${headRev} 损坏，无可用历史版本`
         warning = `最新 v${headRev} 已损坏且无可用历史版本`
@@ -522,6 +593,8 @@ export function createProjectRepository(root, options = {}) {
         latestValidRev,
         name,
         damaged: headDamaged,
+        incomplete,
+        missingObjects,
         warning,
         versions,
         validVersions,
@@ -576,6 +649,11 @@ export function createProjectRepository(root, options = {}) {
       )
     }
 
+    const missingObjects = await verifyReferencedObjects(id, loaded.data)
+    const warning = missingObjects.length
+      ? `缺少 ${missingObjects.length} 份素材二进制文件：${missingObjects.map(m => m.assetName).join('、')}`
+      : null
+
     return {
       id,
       rev: headRev,
@@ -584,7 +662,10 @@ export function createProjectRepository(root, options = {}) {
       data: loaded.data,
       versions,
       validVersions,
-      damagedVersions
+      damagedVersions,
+      missingObjects,
+      incomplete: missingObjects.length > 0,
+      warning
     }
   }
 
@@ -647,6 +728,22 @@ export function createProjectRepository(root, options = {}) {
               obj.contentType ?? 'application/octet-stream'
             )
           }
+        }
+        // Verify ALL binary objects referenced by v2 assets exist and pass SHA-256 integrity BEFORE publishing version JSON.
+        const missingObjects = await verifyReferencedObjects(projectId, data)
+        if (missingObjects.length > 0) {
+          throw new StorageError(
+            422,
+            'MISSING_REFERENCED_OBJECTS',
+            `缺少 ${missingObjects.length} 份素材二进制文件，拒绝发布不完整版本`,
+            missingObjects.map(m => ({
+              path: `assets.${m.assetId}.${m.fields[0]}`,
+              reason: m.reason,
+              entityId: m.assetId,
+              sha256: m.sha256
+            })),
+            { missingObjects }
+          )
         }
       } catch (err) {
         if (createdDir) {
@@ -715,7 +812,10 @@ export function createProjectRepository(root, options = {}) {
         data,
         versions: nextVersions,
         validVersions,
-        damagedVersions
+        damagedVersions,
+        missingObjects: [],
+        incomplete: false,
+        warning: null
       }
     })
   }
@@ -727,6 +827,8 @@ export function createProjectRepository(root, options = {}) {
     saveVersion,
     putObject,
     getObject,
-    scanVersions
+    scanVersions,
+    verifyReferencedObjects,
+    collectReferencedObjectRefs
   }
 }

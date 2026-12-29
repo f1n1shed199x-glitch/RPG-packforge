@@ -1,0 +1,18 @@
+# 统一跨平台文本换行符为 LF，防止 Windows 检出自动转为 CRLF 导致资源包哈希变化
+* text=auto eol=lf
+
+# Windows 批处理脚本保持 CRLF
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# F7 CRLF 验收样本必须逐字节保持原样（含 \r\n）
+tests/fixtures/F7_narrative/story_crlf.txt binary
+
+# F8 最小资源包样本参与 manifest.json 的精确字节长度与 SHA-256 校验，禁止换行符转换
+tests/fixtures/F8_pack/** binary
+
+# 常见二进制资产
+*.png binary
+*.xnb binary
+*.tbin binary
+*.zip binary

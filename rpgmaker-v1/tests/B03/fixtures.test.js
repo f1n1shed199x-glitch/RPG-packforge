@@ -366,3 +366,23 @@ test('docs/compatibility.md 覆盖四类格式且将未知接收方标为待提�
   assert.match(doc, /外部目标接收方/)
   assert.match(doc, /待提供/)
 })
+
+test('.gitattributes 保护 F8 资源包与 F7 CRLF 样本不被跨平台换行符转换破坏', () => {
+  const attrPath = path.join(projectRoot, '.gitattributes')
+  assert.equal(fs.existsSync(attrPath), true, '缺少 .gitattributes')
+  const attr = fs.readFileSync(attrPath, 'utf8')
+  assert.match(attr, /^\*\s+text=auto\s+eol=lf$/m)
+  assert.match(attr, /^tests\/fixtures\/F8_pack\/\*\*\s+binary$/m)
+  assert.match(attr, /^tests\/fixtures\/F7_narrative\/story_crlf\.txt\s+binary$/m)
+
+  const packDir = path.join(fixturesDir, 'F8_pack', 'minimal_valid_pack')
+  const manifest = readJson('F8_pack/minimal_valid_pack/manifest.json')
+  for (const entry of manifest.files) {
+    if (!entry.path.endsWith('.json')) continue
+    const raw = fs.readFileSync(path.join(packDir, entry.path))
+    assert.equal(raw.includes(Buffer.from('\r\n')), false, `${entry.path} 不应包含 CRLF`)
+  }
+  const f7Raw = readFixture('F7_narrative/story_crlf.txt')
+  assert.equal(f7Raw.includes(Buffer.from('\r\n')), true, 'F7 story_crlf.txt 必须保留 CRLF')
+})
+

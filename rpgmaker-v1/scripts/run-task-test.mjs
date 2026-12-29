@@ -48,7 +48,7 @@ if (!testFiles.length) {
 }
 
 console.log(`[test:task] 运行工单 ${taskId}，共 ${testFiles.length} 个测试文件`)
-const result = spawnSync(process.execPath, ['--test', '--test-reporter=spec', ...testFiles], {
+const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=spec', ...testFiles], {
   cwd: root,
   stdio: 'inherit',
   env: process.env

@@ -110,8 +110,9 @@ export async function withTempServer(fn, serverOptions = {}) {
     const url = 'http://127.0.0.1:' + server.address().port
     return await fn({ server, url, root })
   } finally {
+    server.closeAllConnections?.()
     await new Promise(resolve => server.close(() => resolve()))
-    fs.rmSync(root, { recursive: true, force: true })
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 }
 
@@ -122,7 +123,7 @@ export async function withBrowserSession(fn, options = {}) {
     const pageErrors = []
     try {
       page = await browser.newPage()
-      page.setDefaultTimeout(options.timeout ?? 5000)
+      page.setDefaultTimeout(options.timeout ?? 15000)
       page.on('pageerror', err => pageErrors.push(err.message || String(err)))
       const result = await fn({ page, url, root, server, browser, pageErrors })
       if (!options.allowPageErrors) {

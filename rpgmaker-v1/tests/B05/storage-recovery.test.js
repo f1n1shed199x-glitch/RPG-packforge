@@ -534,3 +534,79 @@ test('B05-5 找不到指定版本必须返回明确错误，不能悄悄返回�
 
   assert.equal(fs.existsSync(realProjectsDir), existedBefore, '测试不得污染真实 projects 目录')
 })
+
+test('B05-6 数据完整性：缺少引用素材二进制文件的 v2 工程必须拒绝创建/保存，磁盘缺件时列表与读回须明确告警', async () => {
+  const { migrateV1 } = await import('../../src/core/migrate.js')
+  const migrated = migrateV1(create('缺图集验证', true))
+  assert.equal(migrated.ok, true)
+  assert.equal(migrated.document.assets.length, 2)
+
+  await withTempServer(async ({ url, root }) => {
+    // 1) 未上传两份图集直接创建 v2 工程 -> 必须 422 MISSING_REFERENCED_OBJECTS，且不得创建半个工程
+    const rejected = await postJson(url, { rev: 0, data: migrated.document })
+    assert.equal(rejected.status, 422)
+    assert.equal(rejected.body.code, 'MISSING_REFERENCED_OBJECTS')
+    assert.equal(rejected.body.missingObjects.length, 2)
+    assert.equal(rejected.body.issues.length, 2)
+    assert.deepEqual(await (await fetch(url + '/projects')).json(), [], '缺件创建失败不得留下空工程或半个工程')
+    assert.deepEqual(fs.readdirSync(root), [])
+
+    // 2) 正常流程：先建空 v2 工程，上传两份图集，再保存 v2 -> 成功
+    const initV2 = createEmptyDocumentV2('完整图集工程')
+    const created = await postJson(url, { rev: 0, data: initV2 })
+    assert.equal(created.status, 200)
+    const id = created.body.id
+
+    // 只上传其中 1 份时保存仍须拒绝（报缺 1 份）
+    const entries = [...migrated.objects.entries()]
+    const [hash0, bytes0] = entries[0]
+    const [hash1, bytes1] = entries[1]
+    const put0 = await fetch(url + `/projects/${id}/objects/${hash0}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'image/png' },
+      body: bytes0
+    })
+    assert.equal(put0.status, 200)
+
+    const partialReject = await postJson(url, { id, rev: 1, data: migrated.document })
+    assert.equal(partialReject.status, 422)
+    assert.equal(partialReject.body.code, 'MISSING_REFERENCED_OBJECTS')
+    assert.equal(partialReject.body.missingObjects.length, 1)
+    assert.equal(fs.existsSync(path.join(root, id, '2.json')), false)
+
+    // 上传第 2 份后再保存 -> 200 成功
+    const put1 = await fetch(url + `/projects/${id}/objects/${hash1}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'image/png' },
+      body: bytes1
+    })
+    assert.equal(put1.status, 200)
+    const saved = await postJson(url, { id, rev: 1, data: migrated.document })
+    assert.equal(saved.status, 200)
+    assert.equal(saved.body.rev, 2)
+    assert.equal(saved.body.incomplete, false)
+    assert.deepEqual(saved.body.missingObjects, [])
+
+    // 3) 若落盘后磁盘上的两份素材对象意外丢失 -> 列表与读回必须明确标出缺件与告警，且拒绝继续覆盖保存
+    fs.unlinkSync(path.join(root, id, 'objects', hash0))
+    fs.unlinkSync(path.join(root, id, 'objects', hash1))
+
+    const listAfterLoss = await (await fetch(url + '/projects')).json()
+    assert.equal(listAfterLoss.length, 1)
+    assert.equal(listAfterLoss[0].incomplete, true)
+    assert.equal(listAfterLoss[0].missingObjects.length, 2)
+    assert.match(listAfterLoss[0].warning, /缺少 2 份素材/)
+    assert.match(listAfterLoss[0].name, /缺 2 份素材/)
+
+    const readAfterLoss = await postJson(url, { id, read: true })
+    assert.equal(readAfterLoss.status, 200)
+    assert.equal(readAfterLoss.body.incomplete, true)
+    assert.equal(readAfterLoss.body.missingObjects.length, 2)
+    assert.match(readAfterLoss.body.warning, /缺少 2 份素材/)
+
+    const saveAfterLoss = await postJson(url, { id, rev: 2, data: migrated.document })
+    assert.equal(saveAfterLoss.status, 422)
+    assert.equal(saveAfterLoss.body.code, 'MISSING_REFERENCED_OBJECTS')
+  })
+})
+

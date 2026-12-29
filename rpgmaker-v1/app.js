@@ -6,6 +6,12 @@ import {
   getEditableFieldsFromDoc,
   applyEditableField
 } from './src/ui/session.js'
+import {
+  exportProjectBackupZip,
+  inspectProjectBackupZip,
+  restoreProjectBackupZip,
+  renderBackupSummary
+} from './src/ui/projects.js'
 
 const $ = id => document.getElementById(id)
 const map = $('map')
@@ -14,6 +20,7 @@ const ctx = map.getContext('2d')
 const session = createEditorSession(create('苇岸渡口', true))
 let switching = false
 let switchSeq = 0
+let loadWarning = ''
 let inFlightSavePromise = null
 let player = null
 let tool = { kind: 'tile', tile: 1 }
@@ -137,6 +144,8 @@ function updateControls() {
   $('add').disabled = inPlay || switching
   $('importBtn').disabled = inPlay || switching
   $('exportBtn').disabled = inPlay || switching
+  if ($('backupBtn')) $('backupBtn').disabled = inPlay || switching || !session.state.projectId
+  if ($('restoreBackupBtn')) $('restoreBackupBtn').disabled = inPlay || switching
   $('history').disabled = inPlay || switching
   $('restore').disabled = inPlay || switching || !$('history').options.length
   $('grid').disabled = inPlay
@@ -163,7 +172,10 @@ function updateControls() {
   if (notice) {
     if (v2ReadOnly) {
       notice.hidden = false
-      notice.textContent = describeV2ReadOnlySummary(currentDoc())
+      notice.textContent = describeV2ReadOnlySummary(currentDoc()) + (loadWarning ? ` · 警告：${loadWarning}` : '')
+    } else if (loadWarning) {
+      notice.hidden = false
+      notice.textContent = `警告：${loadWarning}`
     } else {
       notice.hidden = true
       notice.textContent = ''
@@ -377,12 +389,17 @@ async function openLoadedProject(result) {
     player = null
     $('play').textContent = '▶ 试玩'
   }
+  loadWarning = result?.incomplete && result?.warning ? result.warning : ''
   const snap = session.openProject(result)
   syncHistorySelect(snap.versions, snap.damagedVersions)
   render()
   if (isV1()) choose(1)
   else hint(describeV2ReadOnlySummary(currentDoc()))
-  say('已保存 · v' + snap.rev)
+  if (loadWarning) {
+    say('已载入 · v' + snap.rev + '（' + loadWarning + '）')
+  } else {
+    say('已保存 · v' + snap.rev)
+  }
   try {
     await refreshProjectList(snap.projectId)
   } catch (err) {
@@ -484,7 +501,9 @@ async function runProjectTransition(actionLabel, fn) {
   try {
     const result = await fn()
     if (mySwitch !== switchSeq) return false
+    switching = false
     if (result) await openLoadedProject(result)
+    else updateControls()
     return true
   } catch (err) {
     if (mySwitch === switchSeq) {
@@ -569,6 +588,67 @@ $('file').onchange = async e => {
     return
   }
   runProjectTransition('导入工程', () => api({ rev: 0, data: parsed }))
+}
+
+function askBackupRestoreConfirm(report) {
+  return new Promise(resolve => {
+    const dlg = $('backupRestoreDialog')
+    renderBackupSummary($('backupSummary'), report)
+    $('confirmBackupRestore').disabled = !report.canRestore
+    let settled = false
+    const finish = confirmed => {
+      if (settled) return
+      settled = true
+      $('confirmBackupRestore').onclick = null
+      $('cancelBackupRestore').onclick = null
+      dlg.oncancel = null
+      if (dlg.open) dlg.close()
+      resolve(confirmed)
+    }
+    $('confirmBackupRestore').onclick = () => finish(true)
+    $('cancelBackupRestore').onclick = () => finish(false)
+    dlg.oncancel = e => { e.preventDefault(); finish(false) }
+    dlg.showModal()
+  })
+}
+
+if ($('backupBtn')) {
+  $('backupBtn').onclick = async () => {
+    if (player !== null || switching || !session.state.projectId) return
+    const job = session.beginJob('backup-export')
+    try {
+      const { blob, filename } = await exportProjectBackupZip(session.state.projectId, {
+        includeHistory: true,
+        signal: job.signal
+      })
+      if (!session.canApplyJob(job.token)) return
+      download(blob, filename)
+      hint('已导出独立工程备份 ZIP（含当前文档、二进制素材与历史版本）')
+    } catch (err) {
+      if (session.canApplyJob(job.token)) say('备份导出失败：' + formatApiError(err))
+    } finally {
+      session.endJob(job.token)
+    }
+  }
+}
+
+if ($('restoreBackupBtn') && $('backupFile')) {
+  $('restoreBackupBtn').onclick = () => { if (player === null && !switching) $('backupFile').click() }
+  $('backupFile').onchange = async e => {
+    const f = e.target.files[0]
+    e.target.value = ''
+    if (!f || player !== null || switching) return
+    let report
+    try {
+      report = await inspectProjectBackupZip(f)
+    } catch (err) {
+      say('备份校验失败：' + formatApiError(err))
+      return
+    }
+    const confirmed = await askBackupRestoreConfirm(report)
+    if (!confirmed || !report.canRestore) return
+    await runProjectTransition('恢复备份工程', () => restoreProjectBackupZip(f))
+  }
 }
 
 window.onbeforeunload = e => {
