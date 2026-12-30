@@ -20,6 +20,8 @@ const base = path.dirname(fileURLToPath(import.meta.url))
 const MAX_JSON_BYTES = 4_000_000
 const OBJECT_ROUTE_RE = /^\/projects\/([^/]+)\/objects\/([^/]+)$/
 const BACKUP_ROUTE_RE = /^\/projects\/([^/]+)\/backup$/
+const GC_SCAN_ROUTE_RE = /^\/projects\/([^/]+)\/gc\/scan$/
+const GC_PURGE_ROUTE_RE = /^\/projects\/([^/]+)\/gc\/purge$/
 
 function readBodyBuffer(req, maxBytes) {
   return new Promise((resolve, reject) => {
@@ -71,6 +73,17 @@ export function serve(root, port = 0, options = {}) {
     '/xnb.js': 'node_modules/xnb/dist/xnb.module.js',
     '/zip.js': 'node_modules/jszip/dist/jszip.min.js'
   }
+  const activeExportsByProject = new Map()
+  const beginServerExport = projectId => {
+    const count = activeExportsByProject.get(projectId) ?? 0
+    activeExportsByProject.set(projectId, count + 1)
+  }
+  const endServerExport = projectId => {
+    const count = activeExportsByProject.get(projectId) ?? 0
+    if (count <= 1) activeExportsByProject.delete(projectId)
+    else activeExportsByProject.set(projectId, count - 1)
+  }
+
   const staticFiles = {
     '/': 'index.html',
     '/app.js': 'app.js',
@@ -79,6 +92,15 @@ export function serve(root, port = 0, options = {}) {
     '/src/core/hash.js': 'src/core/hash.js',
     '/src/core/schema.js': 'src/core/schema.js',
     '/src/core/migrate.js': 'src/core/migrate.js',
+    '/src/core/references.js': 'src/core/references.js',
+    '/src/assets/library.js': 'src/assets/library.js',
+    '/src/assets/slice.js': 'src/assets/slice.js',
+    '/src/pixel/document.js': 'src/pixel/document.js',
+    '/src/pixel/tools.js': 'src/pixel/tools.js',
+    '/src/pixel/selection.js': 'src/pixel/selection.js',
+    '/src/pixel/remix.js': 'src/pixel/remix.js',
+    '/src/pixel/frames.js': 'src/pixel/frames.js',
+    '/src/export/assets.js': 'src/export/assets.js',
     '/src/ui/session.js': 'src/ui/session.js',
     '/src/ui/projects.js': 'src/ui/projects.js'
   }
@@ -182,18 +204,66 @@ export function serve(root, port = 0, options = {}) {
           }
           rev = parsedRev
         }
-        const exported = await exportProjectBackup(repo, projectId, { includeHistory, rev })
-        res.writeHead(200, {
-          'Content-Type': 'application/octet-stream',
-          'Content-Length': String(exported.zipBuffer.length),
-          'Cache-Control': 'no-store',
-          'X-Content-Type-Options': 'nosniff',
-          'X-Backup-Format': exported.meta.format,
-          'X-Backup-Source-Rev': String(exported.meta.sourceRev),
-          'X-Backup-Bytes': String(exported.zipBuffer.length),
-          'X-Backup-Filename': exported.filename
-        })
-        return res.end(exported.zipBuffer)
+        beginServerExport(projectId)
+        try {
+          const exported = await exportProjectBackup(repo, projectId, { includeHistory, rev })
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream',
+            'Content-Length': String(exported.zipBuffer.length),
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+            'X-Backup-Format': exported.meta.format,
+            'X-Backup-Source-Rev': String(exported.meta.sourceRev),
+            'X-Backup-Bytes': String(exported.zipBuffer.length),
+            'X-Backup-Filename': exported.filename
+          })
+          return res.end(exported.zipBuffer)
+        } finally {
+          endServerExport(projectId)
+        }
+      }
+
+      // GC retention scan & pre-checked purge routes
+      const gcScanMatch = GC_SCAN_ROUTE_RE.exec(pathname)
+      const gcPurgeMatch = GC_PURGE_ROUTE_RE.exec(pathname)
+      if (gcScanMatch || gcPurgeMatch) {
+        if (req.method !== 'POST') {
+          return reply({ code: 'METHOD_NOT_ALLOWED', message: '请求方法不支持', issues: [] }, 405)
+        }
+        const mediaType = String(req.headers['content-type'] || '')
+          .split(';')[0]
+          .trim()
+          .toLowerCase()
+        if (mediaType !== 'application/json') {
+          return reply({ code: 'BAD_REQUEST', message: '请求类型错误', issues: [] }, 400)
+        }
+        const bodyBuf = await readBodyBuffer(req, MAX_JSON_BYTES)
+        let payload
+        try {
+          payload = bodyBuf.length ? JSON.parse(bodyBuf.toString('utf8')) : {}
+        } catch {
+          return reply({ code: 'INVALID_JSON', message: '请求 JSON 格式无效', issues: [] }, 400)
+        }
+        if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+          return reply({ code: 'INVALID_PAYLOAD', message: '请求体必须是 JSON 对象', issues: [] }, 400)
+        }
+        const projectId = (gcScanMatch ?? gcPurgeMatch)[1]
+        const serverHasActiveExport = (activeExportsByProject.get(projectId) ?? 0) > 0
+        const gcOptions = {
+          draftDoc: payload.draftDoc,
+          draftChecked: payload.draftChecked,
+          activeExportHashes: payload.activeExportHashes,
+          scopeComplete: payload.scopeComplete,
+          exportScopeComplete: serverHasActiveExport ? false : payload.exportScopeComplete,
+          scanToken: payload.scanToken,
+          hashes: payload.hashes
+        }
+        if (gcScanMatch) {
+          const report = await repo.scanProjectObjectRetention(projectId, gcOptions)
+          return reply(report, 200)
+        }
+        const purged = await repo.purgeUnusedObjects(projectId, gcOptions)
+        return reply(purged, 200)
       }
 
       // Backup inspection & isolated restore routes

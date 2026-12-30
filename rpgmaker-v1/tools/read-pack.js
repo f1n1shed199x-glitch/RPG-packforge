@@ -1,0 +1,900 @@
+#!/usr/bin/env node
+// Standalone PackForge Release Pack Reader & Verifier (`packforge-resource/2`)
+//
+// HARD CONSTRAINT (P08):
+// - MUST NOT import any editor/application modules (`src/*`, `app.js`, `model.js`, `server.js`).
+// - Uses ONLY Node.js built-ins + generic `jszip` against the public `packforge-resource/2` spec.
+// - Validates raw ZIP Central Directory, manifest, SHA-256 digests, PNG pixels, transparent frames,
+//   frame durations, and cross-references BEFORE writing a single file to `--out <emptyDir>`.
+//
+// CLI usage:
+//   node tools/read-pack.js <zipPath> [--out <emptyDir>] [--report <report.json>] [--json]
+
+import fs from 'node:fs'
+import fsp from 'node:fs/promises'
+import path from 'node:path'
+import { createHash } from 'node:crypto'
+import { inflateSync } from 'node:zlib'
+import { fileURLToPath } from 'node:url'
+import JSZip from 'jszip'
+
+const SUPPORTED_FORMAT = 'packforge-resource/2'
+const SHA256_RE = /^[a-f0-9]{64}$/
+const EOCD_SIG = 0x06054b50
+const CD_SIG = 0x02014b50
+const LFH_SIG = 0x04034b50
+const UNIX_FILE_TYPE_MASK = 0o170000
+const UNIX_SYMLINK_TYPE = 0o120000
+const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+
+const DEFAULT_MAX_ZIP_BYTES = 64 * 1024 * 1024
+const DEFAULT_MAX_UNCOMPRESSED_BYTES = 128 * 1024 * 1024
+const DEFAULT_MAX_ENTRY_BYTES = 32 * 1024 * 1024
+const DEFAULT_MAX_ENTRIES = 2000
+const DEFAULT_MAX_PNG_PIXELS = 64_000_000
+
+const CRC_TABLE = new Uint32Array(256)
+for (let n = 0; n < 256; n++) {
+  let c = n
+  for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1)
+  CRC_TABLE[n] = c >>> 0
+}
+
+function crc32(buf) {
+  let c = 0xffffffff
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+
+export class PackReadError extends Error {
+  constructor(code, message, target = '$') {
+    super(message)
+    this.name = 'PackReadError'
+    this.code = code
+    this.target = target
+  }
+}
+
+function sha256Hex(buf) {
+  return createHash('sha256').update(buf).digest('hex')
+}
+
+function validateRelativePath(rawName) {
+  if (typeof rawName !== 'string' || rawName.length === 0) {
+    throw new PackReadError('INVALID_PATH', '路径不能为空', String(rawName))
+  }
+  if (/[\x00-\x1f]/.test(rawName)) {
+    throw new PackReadError('INVALID_PATH', `路径包含非法控制字符: ${rawName}`, rawName)
+  }
+  if (rawName.includes('\\')) {
+    throw new PackReadError('INVALID_PATH', `路径禁止反斜杠: ${rawName}`, rawName)
+  }
+  if (rawName.startsWith('/')) {
+    throw new PackReadError('INVALID_PATH', `路径禁止以 / 开头: ${rawName}`, rawName)
+  }
+  if (/^[A-Za-z]:/.test(rawName)) {
+    throw new PackReadError('INVALID_PATH', `路径禁止包含盘符: ${rawName}`, rawName)
+  }
+  const isDir = rawName.endsWith('/')
+  const trimmed = isDir ? rawName.slice(0, -1) : rawName
+  if (!trimmed) {
+    throw new PackReadError('INVALID_PATH', `路径包含空段: ${rawName}`, rawName)
+  }
+  for (const seg of trimmed.split('/')) {
+    if (seg === '' || seg === '.' || seg === '..') {
+      throw new PackReadError('INVALID_PATH', `路径包含非法段（空段、. 或 ..）: ${rawName}`, rawName)
+    }
+    if (seg.includes(':')) {
+      throw new PackReadError('INVALID_PATH', `路径包含非法冒号: ${rawName}`, rawName)
+    }
+  }
+  return { isDir, cleanPath: trimmed }
+}
+
+function findEocdOffset(buf) {
+  const minOffset = Math.max(0, buf.length - 65557)
+  for (let i = buf.length - 22; i >= minOffset; i--) {
+    if (buf.readUInt32LE(i) === EOCD_SIG) {
+      const commentLen = buf.readUInt16LE(i + 20)
+      if (i + 22 + commentLen === buf.length) return i
+    }
+  }
+  return -1
+}
+
+function scanRawZipCentralDirectory(buf, limits = {}) {
+  const maxEntries = limits.maxEntries ?? DEFAULT_MAX_ENTRIES
+  const maxEntryBytes = limits.maxEntryBytes ?? DEFAULT_MAX_ENTRY_BYTES
+  const maxUncompressedBytes = limits.maxUncompressedBytes ?? DEFAULT_MAX_UNCOMPRESSED_BYTES
+
+  if (!Buffer.isBuffer(buf) || buf.length < 22) {
+    throw new PackReadError('INVALID_ZIP', '文件不是有效的 ZIP 压缩包', '$')
+  }
+  const eocdOffset = findEocdOffset(buf)
+  if (eocdOffset < 0) {
+    throw new PackReadError('INVALID_ZIP', 'ZIP 目录结构损坏或文件被截断', '$')
+  }
+
+  const diskNum = buf.readUInt16LE(eocdOffset + 4)
+  const cdDisk = buf.readUInt16LE(eocdOffset + 6)
+  const entryCount = buf.readUInt16LE(eocdOffset + 10)
+  const cdSize = buf.readUInt32LE(eocdOffset + 12)
+  const cdOffset = buf.readUInt32LE(eocdOffset + 16)
+
+  if (diskNum !== 0 || cdDisk !== 0) {
+    throw new PackReadError('INVALID_ZIP', '不支持分卷 ZIP 压缩包', '$')
+  }
+  if (entryCount === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    throw new PackReadError('INVALID_ZIP', '不支持 ZIP64 压缩包', '$')
+  }
+  if (entryCount > maxEntries) {
+    throw new PackReadError('ZIP_TOO_MANY_ENTRIES', `ZIP 条目数量超过上限 (${maxEntries})`, '$')
+  }
+  if (cdOffset + cdSize > eocdOffset) {
+    throw new PackReadError('INVALID_ZIP', 'ZIP 中央目录边界越界', '$')
+  }
+
+  const entries = []
+  const seenExact = new Set()
+  const seenNormalized = new Map()
+  let declaredTotal = 0
+  let pos = cdOffset
+
+  for (let i = 0; i < entryCount; i++) {
+    if (pos + 46 > cdOffset + cdSize) {
+      throw new PackReadError('INVALID_ZIP', 'ZIP 中央目录条目截断', '$')
+    }
+    if (buf.readUInt32LE(pos) !== CD_SIG) {
+      throw new PackReadError('INVALID_ZIP', 'ZIP 中央目录签名无效', '$')
+    }
+    const flags = buf.readUInt16LE(pos + 8)
+    const uncompressedSize = buf.readUInt32LE(pos + 24)
+    const nameLen = buf.readUInt16LE(pos + 28)
+    const extraLen = buf.readUInt16LE(pos + 30)
+    const commentLen = buf.readUInt16LE(pos + 32)
+    const extAttr = buf.readUInt32LE(pos + 38)
+    const localHeaderOffset = buf.readUInt32LE(pos + 42)
+
+    const nextPos = pos + 46 + nameLen + extraLen + commentLen
+    if (nextPos > cdOffset + cdSize) {
+      throw new PackReadError('INVALID_ZIP', 'ZIP 条目元信息越界', '$')
+    }
+    if (localHeaderOffset + 30 > cdOffset || buf.readUInt32LE(localHeaderOffset) !== LFH_SIG) {
+      throw new PackReadError('INVALID_ZIP', 'ZIP 本地文件头损坏或越界', '$')
+    }
+    if ((flags & 0x01) !== 0) {
+      throw new PackReadError('ZIP_ENCRYPTED', '不支持加密 ZIP 压缩包', '$')
+    }
+
+    const rawName = buf.subarray(pos + 46, pos + 46 + nameLen).toString('utf8')
+    const unixMode = (extAttr >>> 16) & UNIX_FILE_TYPE_MASK
+    if (unixMode === UNIX_SYMLINK_TYPE) {
+      throw new PackReadError('ZIP_SYMLINK_FORBIDDEN', `ZIP 禁止符号链接条目: ${rawName}`, rawName)
+    }
+
+    const checkedPath = validateRelativePath(rawName)
+    if (seenExact.has(checkedPath.cleanPath)) {
+      throw new PackReadError('ZIP_DUPLICATE_ENTRY', `ZIP 存在重复条目: ${checkedPath.cleanPath}`, checkedPath.cleanPath)
+    }
+    seenExact.add(checkedPath.cleanPath)
+
+    const normKey = checkedPath.cleanPath.normalize('NFC').toLowerCase()
+    if (seenNormalized.has(normKey)) {
+      throw new PackReadError(
+        'ZIP_CASE_COLLISION',
+        `ZIP 存在大小写或规范化冲突路径: ${seenNormalized.get(normKey)} 与 ${checkedPath.cleanPath}`,
+        checkedPath.cleanPath
+      )
+    }
+    seenNormalized.set(normKey, checkedPath.cleanPath)
+
+    if (!checkedPath.isDir) {
+      if (uncompressedSize > maxEntryBytes) {
+        throw new PackReadError('ZIP_ENTRY_TOO_LARGE', `ZIP 单文件超限: ${checkedPath.cleanPath}`, checkedPath.cleanPath)
+      }
+      declaredTotal += uncompressedSize
+      if (declaredTotal > maxUncompressedBytes) {
+        throw new PackReadError('ZIP_UNCOMPRESSED_TOO_LARGE', 'ZIP 解压总大小超过安全上限', checkedPath.cleanPath)
+      }
+      entries.push({ path: checkedPath.cleanPath, rawName, declaredSize: uncompressedSize })
+    }
+
+    pos = nextPos
+  }
+
+  return entries
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c
+  const pa = Math.abs(p - a)
+  const pb = Math.abs(p - b)
+  const pc = Math.abs(p - c)
+  if (pa <= pb && pa <= pc) return a
+  if (pb <= pc) return b
+  return c
+}
+
+/**
+ * Pure-Node standalone PNG decoder (supports standard non-interlaced 8-bit grayscale/RGB/indexed/GA/RGBA PNG).
+ * Verifies PNG signature, chunk CRCs, zlib decompression, and unfilters scanlines into RGBA8.
+ */
+function decodePngStandalone(buf, targetPath) {
+  if (!Buffer.isBuffer(buf) || buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIG)) {
+    throw new PackReadError('INVALID_PNG', `PNG 签名无效或文件过短: ${targetPath}`, targetPath)
+  }
+
+  let pos = 8
+  let ihdr = null
+  let palette = null
+  let trns = null
+  const idatChunks = []
+  let sawIend = false
+
+  while (pos + 12 <= buf.length) {
+    const len = buf.readUInt32BE(pos)
+    const type = buf.subarray(pos + 4, pos + 8).toString('ascii')
+    const dataStart = pos + 8
+    const dataEnd = dataStart + len
+    if (dataEnd + 4 > buf.length) {
+      throw new PackReadError('CORRUPTED_PNG', `PNG 块截断 (${type}): ${targetPath}`, targetPath)
+    }
+    const storedCrc = buf.readUInt32BE(dataEnd)
+    const actualCrc = crc32(buf.subarray(pos + 4, dataEnd))
+    if (storedCrc !== actualCrc) {
+      throw new PackReadError('CORRUPTED_PNG', `PNG 块 CRC 校验失败 (${type}): ${targetPath}`, targetPath)
+    }
+    const chunkData = buf.subarray(dataStart, dataEnd)
+
+    if (type === 'IHDR') {
+      if (len !== 13) throw new PackReadError('INVALID_PNG', `IHDR 长度无效: ${targetPath}`, targetPath)
+      ihdr = {
+        width: chunkData.readUInt32BE(0),
+        height: chunkData.readUInt32BE(4),
+        bitDepth: chunkData[8],
+        colorType: chunkData[9],
+        compression: chunkData[10],
+        filter: chunkData[11],
+        interlace: chunkData[12]
+      }
+    } else if (type === 'PLTE') {
+      palette = chunkData
+    } else if (type === 'tRNS') {
+      trns = chunkData
+    } else if (type === 'IDAT') {
+      idatChunks.push(chunkData)
+    } else if (type === 'IEND') {
+      sawIend = true
+      break
+    }
+    pos = dataEnd + 4
+  }
+
+  if (!ihdr || !sawIend || idatChunks.length === 0) {
+    throw new PackReadError('CORRUPTED_PNG', `PNG 缺少必需块 (IHDR/IDAT/IEND): ${targetPath}`, targetPath)
+  }
+  const { width, height, bitDepth, colorType, interlace } = ihdr
+  if (width <= 0 || height <= 0 || width * height > DEFAULT_MAX_PNG_PIXELS) {
+    throw new PackReadError('INVALID_PNG', `PNG 尺寸无效或超限 (${width}x${height}): ${targetPath}`, targetPath)
+  }
+  if (bitDepth !== 8 || interlace !== 0) {
+    throw new PackReadError('UNSUPPORTED_PNG', `暂仅支持非隔行 8-bit PNG: ${targetPath}`, targetPath)
+  }
+
+  const channelsByType = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 }
+  const bpp = channelsByType[colorType]
+  if (!bpp) {
+    throw new PackReadError('UNSUPPORTED_PNG', `不支持的 PNG 颜色类型 (${colorType}): ${targetPath}`, targetPath)
+  }
+
+  const stride = width * bpp
+  const expectedRawLen = height * (1 + stride)
+  let raw
+  try {
+    raw = inflateSync(Buffer.concat(idatChunks), { maxOutputLength: expectedRawLen + 64 })
+  } catch {
+    throw new PackReadError('CORRUPTED_PNG', `PNG IDAT 解压失败: ${targetPath}`, targetPath)
+  }
+  if (raw.length < expectedRawLen) {
+    throw new PackReadError('CORRUPTED_PNG', `PNG 像素流长度不足: ${targetPath}`, targetPath)
+  }
+
+  const recon = new Uint8Array(height * stride)
+  for (let y = 0; y < height; y++) {
+    const filterType = raw[y * (1 + stride)]
+    const srcOff = y * (1 + stride) + 1
+    const dstOff = y * stride
+    for (let x = 0; x < stride; x++) {
+      const xVal = raw[srcOff + x]
+      const a = x >= bpp ? recon[dstOff + x - bpp] : 0
+      const b = y > 0 ? recon[dstOff - stride + x] : 0
+      const c = (x >= bpp && y > 0) ? recon[dstOff - stride + x - bpp] : 0
+      let v
+      if (filterType === 0) v = xVal
+      else if (filterType === 1) v = (xVal + a) & 0xff
+      else if (filterType === 2) v = (xVal + b) & 0xff
+      else if (filterType === 3) v = (xVal + ((a + b) >>> 1)) & 0xff
+      else if (filterType === 4) v = (xVal + paethPredictor(a, b, c)) & 0xff
+      else throw new PackReadError('CORRUPTED_PNG', `非法 PNG 滤波类型 (${filterType}): ${targetPath}`, targetPath)
+      recon[dstOff + x] = v
+    }
+  }
+
+  const rgba = new Uint8Array(width * height * 4)
+  if (colorType === 6) {
+    rgba.set(recon)
+  } else if (colorType === 2) {
+    for (let i = 0, j = 0; i < width * height; i++, j += 3) {
+      rgba[i * 4] = recon[j]
+      rgba[i * 4 + 1] = recon[j + 1]
+      rgba[i * 4 + 2] = recon[j + 2]
+      rgba[i * 4 + 3] = 255
+    }
+  } else if (colorType === 0) {
+    for (let i = 0; i < width * height; i++) {
+      const g = recon[i]
+      rgba[i * 4] = g
+      rgba[i * 4 + 1] = g
+      rgba[i * 4 + 2] = g
+      rgba[i * 4 + 3] = 255
+    }
+  } else if (colorType === 4) {
+    for (let i = 0, j = 0; i < width * height; i++, j += 2) {
+      const g = recon[j]
+      rgba[i * 4] = g
+      rgba[i * 4 + 1] = g
+      rgba[i * 4 + 2] = g
+      rgba[i * 4 + 3] = recon[j + 1]
+    }
+  } else if (colorType === 3) {
+    if (!palette) throw new PackReadError('CORRUPTED_PNG', `索引 PNG 缺少 PLTE 块: ${targetPath}`, targetPath)
+    for (let i = 0; i < width * height; i++) {
+      const idx = recon[i]
+      rgba[i * 4] = palette[idx * 3] ?? 0
+      rgba[i * 4 + 1] = palette[idx * 3 + 1] ?? 0
+      rgba[i * 4 + 2] = palette[idx * 3 + 2] ?? 0
+      rgba[i * 4 + 3] = trns && idx < trns.length ? trns[idx] : 255
+    }
+  }
+
+  return { width, height, rgba }
+}
+
+function parseUtf8JsonNoBom(buf, targetPath) {
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) {
+    throw new PackReadError('UTF8_BOM_FORBIDDEN', `JSON 文件禁止携带 UTF-8 BOM: ${targetPath}`, targetPath)
+  }
+  try {
+    return JSON.parse(buf.toString('utf8'))
+  } catch {
+    throw new PackReadError('INVALID_JSON', `JSON 解析失败: ${targetPath}`, targetPath)
+  }
+}
+
+function assertWithinDir(baseDir, targetPath) {
+  const resolvedBase = path.resolve(baseDir)
+  const resolvedTarget = path.resolve(targetPath)
+  if (resolvedTarget === resolvedBase || !resolvedTarget.startsWith(resolvedBase + path.sep)) {
+    throw new PackReadError('PATH_TRAVERSAL', `写出路径越界: ${targetPath}`, targetPath)
+  }
+  return resolvedTarget
+}
+
+function analyzeFramePixels(rgba, imgW, frame) {
+  let opaquePixels = 0
+  let transparentPixels = 0
+  for (let dy = 0; dy < frame.h; dy++) {
+    const rowOff = (frame.y + dy) * imgW
+    for (let dx = 0; dx < frame.w; dx++) {
+      const a = rgba[(rowOff + frame.x + dx) * 4 + 3]
+      if (a === 0) transparentPixels += 1
+      else opaquePixels += 1
+    }
+  }
+  const pixelAt = (px, py) => {
+    const o = (py * imgW + px) * 4
+    return [rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3]]
+  }
+  return {
+    transparent: opaquePixels === 0,
+    opaquePixels,
+    transparentPixels,
+    sampleCorners: {
+      topLeft: pixelAt(frame.x, frame.y),
+      bottomRight: pixelAt(frame.x + frame.w - 1, frame.y + frame.h - 1)
+    }
+  }
+}
+
+/**
+ * Verifies a `packforge-resource/2` ZIP buffer or file path strictly per public spec.
+ * If `options.outDir` is supplied, extracts verified files ONLY after every check passes.
+ */
+export async function readAndVerifyPack(zipInput, options = {}) {
+  const maxZipBytes = options.maxZipBytes ?? DEFAULT_MAX_ZIP_BYTES
+  const maxUncompressedBytes = options.maxUncompressedBytes ?? DEFAULT_MAX_UNCOMPRESSED_BYTES
+  const maxEntryBytes = options.maxEntryBytes ?? DEFAULT_MAX_ENTRY_BYTES
+  const maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES
+
+  const zipBuf = Buffer.isBuffer(zipInput)
+    ? zipInput
+    : zipInput instanceof Uint8Array
+      ? Buffer.from(zipInput.buffer, zipInput.byteOffset, zipInput.byteLength)
+      : await fsp.readFile(String(zipInput))
+
+  if (zipBuf.length === 0 || zipBuf.length > maxZipBytes) {
+    throw new PackReadError('INVALID_ZIP_SIZE', `ZIP 文件大小异常 (${zipBuf.length} 字节)`, '$')
+  }
+
+  // 1) Raw Central Directory security & collision scan BEFORE JSZip collapses names
+  const cdEntries = scanRawZipCentralDirectory(zipBuf, { maxEntries, maxEntryBytes, maxUncompressedBytes })
+  const zip = await JSZip.loadAsync(zipBuf)
+
+  // Decompress every entry with actual runtime byte-size enforcement
+  const fileBuffers = new Map()
+  let actualTotalBytes = 0
+  for (const ent of cdEntries) {
+    const zObj = zip.file(ent.rawName)
+    if (!zObj) {
+      throw new PackReadError('MISSING_ZIP_ENTRY', `无法读取 ZIP 条目: ${ent.path}`, ent.path)
+    }
+    const content = Buffer.from(await zObj.async('uint8array'))
+    if (content.length > maxEntryBytes) {
+      throw new PackReadError('ZIP_ENTRY_TOO_LARGE', `解压单文件超过上限: ${ent.path}`, ent.path)
+    }
+    actualTotalBytes += content.length
+    if (actualTotalBytes > maxUncompressedBytes) {
+      throw new PackReadError('ZIP_UNCOMPRESSED_TOO_LARGE', '解压总大小超过上限', ent.path)
+    }
+    fileBuffers.set(ent.path, content)
+  }
+
+  // 2) Verify manifest.json
+  const manifestBuf = fileBuffers.get('manifest.json')
+  if (!manifestBuf) {
+    throw new PackReadError('MISSING_MANIFEST', '缺少根清单 manifest.json', 'manifest.json')
+  }
+  const manifest = parseUtf8JsonNoBom(manifestBuf, 'manifest.json')
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new PackReadError('INVALID_MANIFEST', 'manifest.json 必须是 JSON 对象', 'manifest.json')
+  }
+  if (manifest.format !== SUPPORTED_FORMAT) {
+    throw new PackReadError(
+      'UNSUPPORTED_FORMAT',
+      `不支持的发行包格式: ${String(manifest.format)}（仅支持 ${SUPPORTED_FORMAT}）`,
+      'manifest.json#format'
+    )
+  }
+  if (typeof manifest.name !== 'string' || !manifest.name.trim()) {
+    throw new PackReadError('INVALID_MANIFEST', 'manifest.name 必须是非空字符串', 'manifest.json#name')
+  }
+  if (!manifest.entries || typeof manifest.entries !== 'object' || Array.isArray(manifest.entries)) {
+    throw new PackReadError('INVALID_MANIFEST', 'manifest.entries 必须是对象', 'manifest.json#entries')
+  }
+  if (!Array.isArray(manifest.files)) {
+    throw new PackReadError('INVALID_MANIFEST', 'manifest.files 必须是数组', 'manifest.json#files')
+  }
+
+  // 3) Verify every declared file in manifest.files (size + SHA-256) and reject undeclared files
+  const declaredFileMap = new Map()
+  let prevPath = null
+  for (const f of manifest.files) {
+    if (!f || typeof f !== 'object') {
+      throw new PackReadError('INVALID_MANIFEST_FILE', 'manifest.files 条目必须是对象', 'manifest.json#files')
+    }
+    const checked = validateRelativePath(f.path)
+    if (checked.isDir || checked.cleanPath === 'manifest.json') {
+      throw new PackReadError('INVALID_MANIFEST_FILE', `manifest.files 包含非法路径: ${f.path}`, String(f.path))
+    }
+    if (declaredFileMap.has(checked.cleanPath)) {
+      throw new PackReadError('DUPLICATE_MANIFEST_FILE', `manifest.files 存在重复路径: ${checked.cleanPath}`, checked.cleanPath)
+    }
+    if (prevPath !== null && checked.cleanPath < prevPath) {
+      throw new PackReadError('UNSORTED_MANIFEST_FILES', `manifest.files 未按路径稳定排序: ${checked.cleanPath}`, checked.cleanPath)
+    }
+    prevPath = checked.cleanPath
+    if (!Number.isInteger(f.size) || f.size < 0) {
+      throw new PackReadError('INVALID_MANIFEST_FILE', `manifest.files 大小字段无效: ${checked.cleanPath}`, checked.cleanPath)
+    }
+    if (typeof f.sha256 !== 'string' || !SHA256_RE.test(f.sha256)) {
+      throw new PackReadError('INVALID_MANIFEST_FILE', `manifest.files 摘要格式无效: ${checked.cleanPath}`, checked.cleanPath)
+    }
+
+    const actualBuf = fileBuffers.get(checked.cleanPath)
+    if (!actualBuf) {
+      throw new PackReadError('MISSING_DECLARED_FILE', `清单声明的文件缺失: ${checked.cleanPath}`, checked.cleanPath)
+    }
+    if (actualBuf.length !== f.size) {
+      throw new PackReadError(
+        'SIZE_MISMATCH',
+        `文件大小与清单不符: ${checked.cleanPath}（期望 ${f.size}，实际 ${actualBuf.length}）`,
+        checked.cleanPath
+      )
+    }
+    const actualHash = sha256Hex(actualBuf)
+    if (actualHash !== f.sha256) {
+      throw new PackReadError(
+        'SHA256_MISMATCH',
+        `文件摘要校验失败（字节可能已被篡改）: ${checked.cleanPath}`,
+        checked.cleanPath
+      )
+    }
+    declaredFileMap.set(checked.cleanPath, { size: f.size, sha256: f.sha256, buffer: actualBuf })
+  }
+
+  for (const zipPath of fileBuffers.keys()) {
+    if (zipPath === 'manifest.json') continue
+    if (!declaredFileMap.has(zipPath)) {
+      throw new PackReadError('UNDECLARED_FILE', `ZIP 包含未列入 manifest.files 的额外文件: ${zipPath}`, zipPath)
+    }
+  }
+
+  // 4) Validate declared entries & inspect assets/PNGs/frames
+  const counts = { assets: 0, maps: 0, characters: 0, events: 0 }
+  const assetReports = []
+  const assetIdSet = new Set()
+  const assetFramesByAsset = new Map()
+  const characterIdSet = new Set()
+  const mapBoundsById = new Map()
+
+  if (manifest.entries.assets !== undefined) {
+    const idxPath = manifest.entries.assets
+    const idxEntry = declaredFileMap.get(idxPath)
+    if (!idxEntry) {
+      throw new PackReadError('MISSING_ENTRY_FILE', `缺少素材索引文件: ${idxPath}`, idxPath)
+    }
+    const assetsArr = parseUtf8JsonNoBom(idxEntry.buffer, idxPath)
+    if (!Array.isArray(assetsArr)) {
+      throw new PackReadError('INVALID_INDEX', `${idxPath} 必须是数组`, idxPath)
+    }
+    counts.assets = assetsArr.length
+
+    for (const a of assetsArr) {
+      if (!a || typeof a !== 'object' || typeof a.id !== 'string' || !a.id.trim()) {
+        throw new PackReadError('INVALID_ASSET', '素材记录缺少有效 id', idxPath)
+      }
+      if (assetIdSet.has(a.id)) {
+        throw new PackReadError('DUPLICATE_ASSET_ID', `素材索引存在重复 ID: ${a.id}`, `${idxPath}#${a.id}`)
+      }
+      assetIdSet.add(a.id)
+
+      if (typeof a.name !== 'string' || !a.name.trim()) {
+        throw new PackReadError('INVALID_ASSET', `素材 ${a.id} 缺少名称`, `${idxPath}#${a.id}`)
+      }
+      const fileEntry = declaredFileMap.get(a.file)
+      if (!fileEntry) {
+        throw new PackReadError('MISSING_ASSET_FILE', `素材 ${a.id} 指向的 PNG 文件不在清单中: ${a.file}`, String(a.file))
+      }
+
+      const decoded = decodePngStandalone(fileEntry.buffer, a.file)
+      if (decoded.width !== a.width || decoded.height !== a.height) {
+        throw new PackReadError(
+          'PNG_DIM_MISMATCH',
+          `素材 ${a.id} PNG 实际尺寸 (${decoded.width}x${decoded.height}) 与索引 (${a.width}x${a.height}) 不符`,
+          a.file
+        )
+      }
+
+      if (!Array.isArray(a.frames)) {
+        throw new PackReadError('INVALID_ASSET', `素材 ${a.id} 的 frames 必须是数组`, `${idxPath}#${a.id}`)
+      }
+
+      const frameIdSet = new Set()
+      const frameReports = []
+      const transparentFrameIds = []
+      const durationsMs = []
+
+      for (const fr of a.frames) {
+        if (!fr || typeof fr !== 'object' || typeof fr.id !== 'string' || !fr.id.trim()) {
+          throw new PackReadError('INVALID_FRAME', `素材 ${a.id} 存在无效帧 ID`, `${idxPath}#${a.id}`)
+        }
+        if (frameIdSet.has(fr.id)) {
+          throw new PackReadError('DUPLICATE_FRAME_ID', `素材 ${a.id} 存在重复帧 ID: ${fr.id}`, `${idxPath}#${a.id}/${fr.id}`)
+        }
+        frameIdSet.add(fr.id)
+
+        if (
+          !Number.isInteger(fr.x) || !Number.isInteger(fr.y) ||
+          !Number.isInteger(fr.w) || !Number.isInteger(fr.h) ||
+          fr.x < 0 || fr.y < 0 || fr.w <= 0 || fr.h <= 0 ||
+          fr.x + fr.w > decoded.width || fr.y + fr.h > decoded.height
+        ) {
+          throw new PackReadError('FRAME_OUT_OF_BOUNDS', `素材 ${a.id} 帧 ${fr.id} 坐标越界`, `${idxPath}#${a.id}/${fr.id}`)
+        }
+        if (typeof fr.durationMs !== 'number' || !Number.isFinite(fr.durationMs) || fr.durationMs < 0) {
+          throw new PackReadError('INVALID_FRAME_DURATION', `素材 ${a.id} 帧 ${fr.id} 时长无效`, `${idxPath}#${a.id}/${fr.id}`)
+        }
+
+        const pxReport = analyzeFramePixels(decoded.rgba, decoded.width, fr)
+        if (typeof fr.transparent === 'boolean' && fr.transparent !== pxReport.transparent) {
+          throw new PackReadError(
+            'TRANSPARENT_FLAG_MISMATCH',
+            `素材 ${a.id} 帧 ${fr.id} 透明标记与实际像素不符（声明 ${fr.transparent}，实测 ${pxReport.transparent}）`,
+            `${idxPath}#${a.id}/${fr.id}`
+          )
+        }
+        if (pxReport.transparent) transparentFrameIds.push(fr.id)
+        durationsMs.push(fr.durationMs)
+
+        let singleFrameVerified = false
+        if (fr.file !== undefined) {
+          const singleEntry = declaredFileMap.get(fr.file)
+          if (!singleEntry) {
+            throw new PackReadError('MISSING_FRAME_FILE', `单帧 PNG 文件不在清单中: ${fr.file}`, String(fr.file))
+          }
+          const singleDecoded = decodePngStandalone(singleEntry.buffer, fr.file)
+          if (singleDecoded.width !== fr.w || singleDecoded.height !== fr.h) {
+            throw new PackReadError(
+              'FRAME_PNG_DIM_MISMATCH',
+              `单帧 PNG 尺寸与帧定义不符: ${fr.file}`,
+              fr.file
+            )
+          }
+          // Verify pixel-for-pixel match with parent sheet (ensures zero bleed / zero onion skin)
+          for (let dy = 0; dy < fr.h; dy++) {
+            const sheetRowOff = ((fr.y + dy) * decoded.width + fr.x) * 4
+            const singleRowOff = dy * fr.w * 4
+            for (let dx = 0; dx < fr.w * 4; dx++) {
+              if (decoded.rgba[sheetRowOff + dx] !== singleDecoded.rgba[singleRowOff + dx]) {
+                throw new PackReadError(
+                  'FRAME_PIXEL_MISMATCH',
+                  `单帧 PNG 像素与父图集区域不一致: ${fr.file}`,
+                  fr.file
+                )
+              }
+            }
+          }
+          singleFrameVerified = true
+        }
+
+        frameReports.push({
+          id: fr.id,
+          x: fr.x,
+          y: fr.y,
+          w: fr.w,
+          h: fr.h,
+          anchorX: fr.anchorX ?? 0,
+          anchorY: fr.anchorY ?? 0,
+          durationMs: fr.durationMs,
+          direction: fr.direction ?? null,
+          transparent: pxReport.transparent,
+          opaquePixels: pxReport.opaquePixels,
+          transparentPixels: pxReport.transparentPixels,
+          sampleCorners: pxReport.sampleCorners,
+          ...(fr.file ? { file: fr.file, fileSha256: declaredFileMap.get(fr.file).sha256, singleFrameVerified } : {})
+        })
+      }
+
+      assetFramesByAsset.set(a.id, frameIdSet)
+      assetReports.push({
+        id: a.id,
+        name: a.name,
+        kind: a.kind ?? 'other',
+        file: a.file,
+        size: fileEntry.size,
+        sha256: fileEntry.sha256,
+        width: decoded.width,
+        height: decoded.height,
+        topLeftRgba: [decoded.rgba[0], decoded.rgba[1], decoded.rgba[2], decoded.rgba[3]],
+        frameCount: frameReports.length,
+        transparentFrameCount: transparentFrameIds.length,
+        transparentFrameIds,
+        durationsMs,
+        animation: a.animation ?? null,
+        frames: frameReports
+      })
+    }
+  }
+
+  // Optional characters/index.json verification (public spec Section E)
+  if (manifest.entries.characters !== undefined) {
+    const cPath = manifest.entries.characters
+    const cEntry = declaredFileMap.get(cPath)
+    if (!cEntry) throw new PackReadError('MISSING_ENTRY_FILE', `缺少人物索引: ${cPath}`, cPath)
+    const chars = parseUtf8JsonNoBom(cEntry.buffer, cPath)
+    if (!Array.isArray(chars)) throw new PackReadError('INVALID_INDEX', `${cPath} 必须是数组`, cPath)
+    counts.characters = chars.length
+    for (const ch of chars) {
+      if (!ch || typeof ch !== 'object' || typeof ch.id !== 'string' || !ch.id.trim()) {
+        throw new PackReadError('INVALID_CHARACTER', '人物记录缺少有效 id', cPath)
+      }
+      characterIdSet.add(ch.id)
+      if (ch.portraitId && !assetIdSet.has(ch.portraitId)) {
+        throw new PackReadError('DANGLING_REF', `人物 ${ch.id} 引用不存在的立绘: ${ch.portraitId}`, `${cPath}#${ch.id}`)
+      }
+      if (ch.spriteId && !assetIdSet.has(ch.spriteId)) {
+        throw new PackReadError('DANGLING_REF', `人物 ${ch.id} 引用不存在的精灵: ${ch.spriteId}`, `${cPath}#${ch.id}`)
+      }
+    }
+  }
+
+  // Optional maps/index.json verification (supports mutual door loops via visited set)
+  if (manifest.entries.maps !== undefined) {
+    const mPath = manifest.entries.maps
+    const mEntry = declaredFileMap.get(mPath)
+    if (!mEntry) throw new PackReadError('MISSING_ENTRY_FILE', `缺少地图索引: ${mPath}`, mPath)
+    const mapsIdx = parseUtf8JsonNoBom(mEntry.buffer, mPath)
+    if (!Array.isArray(mapsIdx)) throw new PackReadError('INVALID_INDEX', `${mPath} 必须是数组`, mPath)
+    counts.maps = mapsIdx.length
+
+    const loadedMaps = new Map()
+    for (const mi of mapsIdx) {
+      if (!mi || typeof mi !== 'object' || !mi.id || !mi.file) {
+        throw new PackReadError('INVALID_MAP_INDEX', '地图索引项缺少 id 或 file', mPath)
+      }
+      const mf = declaredFileMap.get(mi.file)
+      if (!mf) throw new PackReadError('MISSING_MAP_FILE', `缺少地图文件: ${mi.file}`, mi.file)
+      const mObj = parseUtf8JsonNoBom(mf.buffer, mi.file)
+      if (!mObj || !Number.isInteger(mObj.width) || !Number.isInteger(mObj.height) || mObj.width <= 0 || mObj.height <= 0) {
+        throw new PackReadError('INVALID_MAP', `地图尺寸无效: ${mi.file}`, mi.file)
+      }
+      mapBoundsById.set(mi.id, { width: mObj.width, height: mObj.height })
+      loadedMaps.set(mi.id, { file: mi.file, data: mObj })
+    }
+
+    const visited = new Set()
+    const walkMap = mapId => {
+      if (visited.has(mapId)) return
+      visited.add(mapId)
+      const entry = loadedMaps.get(mapId)
+      if (!entry) return
+      const objects = Array.isArray(entry.data.objects) ? entry.data.objects : []
+      for (const obj of objects) {
+        if (obj?.kind === 'door') {
+          const targetBounds = mapBoundsById.get(obj.targetMapId)
+          if (!targetBounds) {
+            throw new PackReadError('DANGLING_REF', `门指向不存在的地图: ${obj.targetMapId}`, `${entry.file}#${obj.id}`)
+          }
+          if (
+            !Number.isInteger(obj.targetX) || !Number.isInteger(obj.targetY) ||
+            obj.targetX < 0 || obj.targetX >= targetBounds.width ||
+            obj.targetY < 0 || obj.targetY >= targetBounds.height
+          ) {
+            throw new PackReadError(
+              'DOOR_OUT_OF_BOUNDS',
+              `门目标坐标越界 (${obj.targetX},${obj.targetY}): ${entry.file}`,
+              `${entry.file}#${obj.id}`
+            )
+          }
+          walkMap(obj.targetMapId)
+        }
+      }
+    }
+    for (const id of loadedMaps.keys()) walkMap(id)
+  }
+
+  // Optional events/index.json verification
+  if (manifest.entries.events !== undefined) {
+    const ePath = manifest.entries.events
+    const eEntry = declaredFileMap.get(ePath)
+    if (!eEntry) throw new PackReadError('MISSING_ENTRY_FILE', `缺少事件索引: ${ePath}`, ePath)
+    const eventsArr = parseUtf8JsonNoBom(eEntry.buffer, ePath)
+    if (!Array.isArray(eventsArr)) throw new PackReadError('INVALID_INDEX', `${ePath} 必须是数组`, ePath)
+    counts.events = eventsArr.length
+    for (const ev of eventsArr) {
+      if (Array.isArray(ev?.participants)) {
+        for (const pid of ev.participants) {
+          if (!characterIdSet.has(pid)) {
+            throw new PackReadError('DANGLING_REF', `事件 ${ev.id} 引用不存在的人物: ${pid}`, `${ePath}#${ev.id}`)
+          }
+        }
+      }
+      if (ev?.mapId && !mapBoundsById.has(ev.mapId)) {
+        throw new PackReadError('DANGLING_REF', `事件 ${ev.id} 引用不存在的地图: ${ev.mapId}`, `${ePath}#${ev.id}`)
+      }
+    }
+  }
+
+  const report = {
+    ok: true,
+    format: manifest.format,
+    name: manifest.name,
+    entries: manifest.entries,
+    fileCount: manifest.files.length,
+    manifestFiles: manifest.files,
+    counts,
+    assets: assetReports
+  }
+
+  // 5) Extract files ONLY AFTER every check above succeeded
+  if (options.outDir) {
+    const outRoot = path.resolve(options.outDir)
+    if (fs.existsSync(outRoot)) {
+      const st = await fsp.stat(outRoot)
+      if (!st.isDirectory()) {
+        throw new PackReadError('OUT_NOT_DIRECTORY', `输出路径不是目录: ${outRoot}`, outRoot)
+      }
+      const existing = await fsp.readdir(outRoot)
+      if (existing.length > 0) {
+        throw new PackReadError('OUT_NOT_EMPTY', `输出目录非空，拒绝覆盖: ${outRoot}`, outRoot)
+      }
+    } else {
+      await fsp.mkdir(outRoot, { recursive: true })
+    }
+
+    for (const [relPath, buf] of fileBuffers.entries()) {
+      const dest = assertWithinDir(outRoot, path.join(outRoot, relPath))
+      await fsp.mkdir(path.dirname(dest), { recursive: true })
+      await fsp.writeFile(dest, buf)
+    }
+    report.extractedTo = outRoot
+  }
+
+  if (options.reportPath) {
+    const rp = path.resolve(options.reportPath)
+    await fsp.mkdir(path.dirname(rp), { recursive: true })
+    await fsp.writeFile(rp, JSON.stringify(report, null, 2) + '\n', 'utf8')
+    report.reportWrittenTo = rp
+  }
+
+  return report
+}
+
+function parseCliArgs(argv) {
+  let zipPath = null
+  let outDir = null
+  let reportPath = null
+  let jsonMode = false
+
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === '--out') {
+      outDir = argv[++i]
+      if (!outDir) throw new PackReadError('CLI_ARGS', '--out 缺少目录参数', '--out')
+    } else if (arg === '--report') {
+      reportPath = argv[++i]
+      if (!reportPath) throw new PackReadError('CLI_ARGS', '--report 缺少输出路径参数', '--report')
+    } else if (arg === '--json') {
+      jsonMode = true
+    } else if (!arg.startsWith('-') && !zipPath) {
+      zipPath = arg
+    } else {
+      throw new PackReadError('CLI_ARGS', `未知参数: ${arg}`, arg)
+    }
+  }
+  if (!zipPath) {
+    throw new PackReadError('CLI_ARGS', '用法: node tools/read-pack.js <zip路径> [--out <空目录>] [--report <报告.json>] [--json]', '$')
+  }
+  return { zipPath, outDir, reportPath, jsonMode }
+}
+
+async function runCli() {
+  try {
+    const args = parseCliArgs(process.argv.slice(2))
+    const report = await readAndVerifyPack(args.zipPath, {
+      outDir: args.outDir,
+      reportPath: args.reportPath
+    })
+    if (args.jsonMode) {
+      process.stdout.write(JSON.stringify(report, null, 2) + '\n')
+    } else {
+      const lines = [
+        `[OK] ${report.format} · ${report.name}`,
+        `清单文件数: ${report.fileCount} | 素材: ${report.counts.assets} | 地图: ${report.counts.maps} | 人物: ${report.counts.characters} | 事件: ${report.counts.events}`
+      ]
+      for (const a of report.assets) {
+        lines.push(
+          `- ${a.id} (${a.name}) -> ${a.file} | ${a.width}x${a.height} | sha256=${a.sha256.slice(0, 12)} | frames=${a.frameCount} | transparent=${a.transparentFrameCount} [${a.transparentFrameIds.join(',')}] | durations=[${a.durationsMs.join(',')}]`
+        )
+      }
+      if (report.extractedTo) lines.push(`已安全解包至: ${report.extractedTo}`)
+      if (report.reportWrittenTo) lines.push(`像素报告已写入: ${report.reportWrittenTo}`)
+      process.stdout.write(lines.join('\n') + '\n')
+    }
+    process.exit(0)
+  } catch (err) {
+    const code = err instanceof PackReadError ? err.code : 'READ_PACK_ERROR'
+    const target = err instanceof PackReadError ? err.target : '$'
+    const message = err?.message || String(err)
+    if (process.argv.includes('--json')) {
+      process.stderr.write(JSON.stringify({ ok: false, code, target, message }, null, 2) + '\n')
+    } else {
+      process.stderr.write(`[ERROR] ${code} (${target}): ${message}\n`)
+    }
+    process.exit(1)
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+  runCli()
+}
