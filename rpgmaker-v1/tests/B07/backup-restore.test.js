@@ -329,12 +329,31 @@ test('B07-2 真实浏览器入口：点击导出备份 ZIP、上传预览来源�
     await p.waitForFunction(() => document.querySelector('#status').textContent.includes('已保存 · v2'))
     const origCanvasHash = sha256(Buffer.from(await p.evaluate(() => document.querySelector('#map').toDataURL('image/png'))))
 
-    // 1) 点击真实按钮 #backupBtn 下载独立工程备份 ZIP
+    // 1) 验证服务端响应头不含 Content-Disposition: attachment（防止外部下载器拦截为 204）
+    const directRes = await fetch(`${url}/projects/${origId}/backup?history=1`)
+    assert.equal(directRes.status, 200)
+    assert.equal(directRes.headers.get('content-disposition'), null, 'fetch 备份接口禁止返回 Content-Disposition 附件头')
+    const directBuf = Buffer.from(await directRes.arrayBuffer())
+    assert.ok(directBuf.length > 0)
+    assert.equal(Number(directRes.headers.get('x-backup-bytes')), directBuf.length)
+
+    // 点击真实按钮 #backupBtn 下载独立工程备份 ZIP（无需任何外部 hook）
+    assert.match(await p.textContent('#backupBtn'), /v2/)
+    const waitBackupResp = p.waitForResponse(r => r.url().includes(`/projects/${origId}/backup`))
     const waitBackup = p.waitForEvent('download')
     await p.click('#backupBtn')
-    const backupDownload = await waitBackup
+    const [backupResp, backupDownload] = await Promise.all([waitBackupResp, waitBackup])
+    assert.equal(backupResp.status(), 200, '浏览器端备份请求必须返回 200')
+    assert.equal(backupResp.headers()['content-disposition'], undefined, '浏览器端备份响应不得带 Content-Disposition')
+    const expectedBackupBytes = Number(backupResp.headers()['x-backup-bytes'])
     const backupBytes = fs.readFileSync(await backupDownload.path())
-    assert.ok(backupBytes.length > 0)
+    assert.ok(backupBytes.length > 0, '浏览器下载的 ZIP 不得为 0 字节')
+    assert.equal(backupBytes.length, expectedBackupBytes, '浏览器下载的 ZIP 字节长度必须与该次服务端响应完全一致')
+    const parsedDownloadZip = await JSZip.loadAsync(backupBytes)
+    const parsedBackupJson = JSON.parse(await parsedDownloadZip.file('backup.json').async('string'))
+    assert.equal(parsedBackupJson.format, 'packforge-backup/1')
+    assert.equal(parsedBackupJson.sourceRev, 2)
+    assert.equal(parsedBackupJson.name, '界面备份世界')
 
     // 2) 通过真实入口 #backupFile 上传备份 ZIP -> 预览弹窗必须展示来源版本、缺件、数量和大小
     await p.setInputFiles('#backupFile', {
@@ -684,3 +703,442 @@ test('B07-5 原始 ZIP 中央目录安全校验：拒绝越权路径、反斜杠
 
   assert.equal(fs.existsSync(realProjectsDir), existedBefore, '测试不得污染真实 projects 目录')
 })
+
+test('B07-6 阻止导出零字节文件：模拟 HTTP 204 拦截、0 字节体、长度不符与损坏 ZIP 均须明确失败且不产生下载', async () => {
+  await withBrowserSession(async ({ page: p, url }) => {
+    await p.goto(url)
+    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('已保存 · v1'))
+
+    let downloadsCount = 0
+    p.on('download', () => { downloadsCount++ })
+
+    // 场景 1：模拟外部下载工具/扩展接管导致 fetch 收到 HTTP 204 空体
+    await p.route('**/projects/*/backup*', route => route.fulfill({ status: 204, body: '' }))
+    await p.click('#backupBtn')
+    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('204'))
+    await p.waitForTimeout(200)
+    assert.equal(downloadsCount, 0, 'HTTP 204 绝不能触发空文件下载')
+    assert.equal((await p.textContent('#hint')).includes('已导出'), false, '失败时不得显示成功提示')
+    await p.unroute('**/projects/*/backup*')
+
+    // 场景 2：HTTP 200 但响应体为 0 字节
+    await p.route('**/projects/*/backup*', route =>
+      route.fulfill({ status: 200, headers: { 'Content-Type': 'application/octet-stream' }, body: Buffer.alloc(0) })
+    )
+    await p.click('#backupBtn')
+    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('0 字节'))
+    await p.waitForTimeout(150)
+    assert.equal(downloadsCount, 0, '0 字节响应绝不能触发下载')
+    await p.unroute('**/projects/*/backup*')
+
+    // 场景 3：声明长度与实际字节长度不符
+    await p.route('**/projects/*/backup*', route =>
+      route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Backup-Bytes': '9999' },
+        body: Buffer.from('PK\x03\x04short', 'binary')
+      })
+    )
+    await p.click('#backupBtn')
+    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('长度不符'))
+    await p.waitForTimeout(150)
+    assert.equal(downloadsCount, 0, '长度不符绝不能触发下载')
+    await p.unroute('**/projects/*/backup*')
+
+    // 场景 4：返回 200 但内容不是可读 ZIP
+    const garbage = Buffer.from('NOT_A_ZIP_FILE_AT_ALL_1234567890', 'utf8')
+    await p.route('**/projects/*/backup*', route =>
+      route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream', 'X-Backup-Bytes': String(garbage.length) },
+        body: garbage
+      })
+    )
+    await p.click('#backupBtn')
+    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('备份导出失败'))
+    await p.waitForTimeout(150)
+    assert.equal(downloadsCount, 0, '不可读 ZIP 绝不能触发下载')
+    await p.unroute('**/projects/*/backup*')
+  })
+})
+
+test('B07-7 文字源文件完整性：原文缺失拦截、仅旧版本缺失拦截、同一对象复用、显式外链区分与恢复后逐字节读回', async () => {
+  const rootA = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-b07-src-a-'))
+  const rootB = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-b07-src-b-'))
+
+  try {
+    const srcV1Bytes = Buffer.from('第一版原文：渡口微风 ⛴️\r\n第二行保持 CRLF。\r\n', 'utf8')
+    const srcV1Hash = sha256(srcV1Bytes)
+    const srcV2Bytes = Buffer.from('第二版原文：北镇药师林舟 🌿\r\n逐字节保真校验。\r\n', 'utf8')
+    const srcV2Hash = sha256(srcV2Bytes)
+
+    const baseV2 = (name, sources) => ({
+      format: 2,
+      name,
+      assets: [],
+      maps: [],
+      characters: [],
+      events: [],
+      sources,
+      activities: [],
+      extensions: {}
+    })
+
+    const serverA = serve(rootA, 0)
+    await new Promise(resolve => serverA.once('listening', resolve))
+    let reuseBackupBuf
+    let onlyV2BackupBuf
+    let projectId
+    try {
+      const urlA = 'http://127.0.0.1:' + serverA.address().port
+
+      // 1) 未上传原文对象时，仓储直接拒绝保存带非外链 sources[].hash 的文档
+      const rejectMissingCreate = await postJson(urlA, {
+        rev: 0,
+        data: baseV2('缺原文工程', [{ id: 'src_missing', revision: 1, hash: srcV1Hash, title: '失踪正文', encoding: 'utf-8' }])
+      })
+      assert.equal(rejectMissingCreate.status, 422)
+      assert.equal(rejectMissingCreate.body.code, 'MISSING_REFERENCED_OBJECTS')
+      assert.equal(rejectMissingCreate.body.missingObjects[0].kind, 'source')
+      assert.deepEqual(fs.readdirSync(rootA), [])
+
+      // 2) 创建空骨架 -> 上传两份原文对象 -> v2 挂 src_v1（及复用同 hash 的 src_v1_alias） -> v3 换挂 src_v2 与一条显式外链引用
+      const seed = await postJson(urlA, { rev: 0, data: baseV2('原文测试世界', []) })
+      assert.equal(seed.status, 200)
+      projectId = seed.body.id
+
+      for (const [h, bytes] of [[srcV1Hash, srcV1Bytes], [srcV2Hash, srcV2Bytes]]) {
+        const up = await fetch(`${urlA}/projects/${projectId}/objects/${h}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+          body: bytes
+        })
+        assert.equal(up.status, 200)
+      }
+
+      // v2：两条来源记录复用同一个对象哈希 srcV1Hash
+      const saveV2 = await postJson(urlA, {
+        id: projectId,
+        rev: 1,
+        data: baseV2('原文测试世界-v2', [
+          { id: 'src_v1_main', revision: 1, hash: srcV1Hash, title: '旧版手稿', encoding: 'utf-8' },
+          { id: 'src_v1_copy', revision: 1, hash: srcV1Hash, title: '旧版手稿副本', encoding: 'utf-8' }
+        ])
+      })
+      assert.equal(saveV2.status, 200)
+
+      // v3：两条来源复用 srcV2Hash + 一条显式外链引用（不要求本地 objects 文件）
+      const saveV3 = await postJson(urlA, {
+        id: projectId,
+        rev: 2,
+        data: baseV2('原文测试世界-v3', [
+          { id: 'src_v2_main', revision: 2, hash: srcV2Hash, title: '新版正文', encoding: 'utf-8' },
+          { id: 'src_v2_dup', revision: 2, hash: srcV2Hash, title: '新版正文引用', encoding: 'utf-8' },
+          { id: 'src_ext_only', revision: 1, hash: 'e'.repeat(64), title: '外部参考链接', encoding: 'utf-8', storage: 'external' }
+        ])
+      })
+      assert.equal(saveV3.status, 200)
+
+      // 3) 正常导出含历史备份：同一对象复用应去重为 2 个独立对象（srcV1Hash 与 srcV2Hash）
+      const okExportRes = await fetch(`${urlA}/projects/${projectId}/backup?history=1`)
+      assert.equal(okExportRes.status, 200)
+      reuseBackupBuf = Buffer.from(await okExportRes.arrayBuffer())
+      const okZip = await JSZip.loadAsync(reuseBackupBuf)
+      const okMeta = JSON.parse(await okZip.file('backup.json').async('string'))
+      assert.equal(okMeta.objectCount, 2, '同一对象被多来源/多版本复用时应去重保存 2 份唯一对象')
+      assert.equal(okMeta.bundledSourceCount, 2)
+      assert.equal(okMeta.externalSourceCount, 1)
+
+      // 4) 模拟仅旧版本（v2）原文离线（改名磁盘上的 objects/<srcV1Hash>），当前 v3 的 srcV2Hash 仍完好
+      const objV1Path = path.join(rootA, projectId, 'objects', srcV1Hash)
+      const objV1Offline = objV1Path + '.offline'
+      fs.renameSync(objV1Path, objV1Offline)
+
+      // 导出含历史备份 -> 必须明确拒绝并报告版本 v2 与来源名，绝不静默丢失
+      const failHistExport = await fetch(`${urlA}/projects/${projectId}/backup?history=1`)
+      assert.equal(failHistExport.status, 422)
+      const failHistBody = await failHistExport.json()
+      assert.equal(failHistBody.code, 'MISSING_REFERENCED_OBJECTS')
+      assert.match(failHistBody.message, /v2/)
+      assert.match(failHistBody.message, /旧版手稿/)
+      assert.ok(failHistBody.missingObjects.some(m => m.rev === 2 && m.kind === 'source' && m.sourceId === 'src_v1_main'))
+
+      // 仅导出当前 v3（history=0，不包含 v2）-> 允许成功
+      const okNoHistRes = await fetch(`${urlA}/projects/${projectId}/backup?history=0`)
+      assert.equal(okNoHistRes.status, 200)
+      onlyV2BackupBuf = Buffer.from(await okNoHistRes.arrayBuffer())
+
+      // 5) 模拟当前版本（v3）原文也离线（改名 objects/<srcV2Hash>）-> 无论是否含历史均必须拒绝导出
+      const objV2Path = path.join(rootA, projectId, 'objects', srcV2Hash)
+      const objV2Offline = objV2Path + '.offline'
+      fs.renameSync(objV2Path, objV2Offline)
+
+      const failCurrentExport = await fetch(`${urlA}/projects/${projectId}/backup?history=0`)
+      assert.equal(failCurrentExport.status, 422)
+      const failCurBody = await failCurrentExport.json()
+      assert.equal(failCurBody.code, 'MISSING_REFERENCED_OBJECTS')
+      assert.match(failCurBody.message, /v3/)
+      assert.match(failCurBody.message, /新版正文/)
+      assert.ok(failCurBody.missingObjects.some(m => m.rev === 3 && m.kind === 'source' && m.sourceId === 'src_v2_main'))
+
+      // 恢复文件名便于清理
+      fs.renameSync(objV1Offline, objV1Path)
+      fs.renameSync(objV2Offline, objV2Path)
+    } finally {
+      serverA.closeAllConnections?.()
+      await new Promise(resolve => serverA.close(() => resolve()))
+    }
+
+    // 删除目录 A 后，在干净目录 B 恢复并逐字节读回验证
+    fs.rmSync(rootA, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+
+    const serverB = serve(rootB, 0)
+    await new Promise(resolve => serverB.once('listening', resolve))
+    try {
+      const urlB = 'http://127.0.0.1:' + serverB.address().port
+
+      // 6) 构造“仅旧历史版本缺原文”的备份包 -> inspect 须报 canRestore=false 并指出 v2 来源，restore 须拒绝且零残留
+      const origZip = await JSZip.loadAsync(reuseBackupBuf)
+      const tamperedZip = new JSZip()
+      const tamperedFiles = []
+      for (const [name, entry] of Object.entries(origZip.files)) {
+        if (entry.dir || name === 'backup.json' || name === `objects/${srcV1Hash}`) continue
+        const bytes = await entry.async('nodebuffer')
+        tamperedZip.file(name, bytes, { binary: true })
+        tamperedFiles.push({ path: name, size: bytes.length, sha256: sha256(bytes) })
+      }
+      tamperedFiles.sort((a, b) => (a.path < b.path ? -1 : 1))
+      const oldMeta = JSON.parse(await origZip.file('backup.json').async('string'))
+      tamperedZip.file(
+        'backup.json',
+        Buffer.from(JSON.stringify({ ...oldMeta, objectCount: 1, files: tamperedFiles }, null, 2) + '\n', 'utf8'),
+        { binary: true }
+      )
+      const missingOldHistZipBuf = await tamperedZip.generateAsync({ type: 'nodebuffer' })
+
+      const inspectMissingOld = await fetch(`${urlB}/projects/backup/inspect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: missingOldHistZipBuf
+      })
+      assert.equal(inspectMissingOld.status, 200)
+      const inspectMissingBody = await inspectMissingOld.json()
+      assert.equal(inspectMissingBody.canRestore, false)
+      assert.ok(inspectMissingBody.missingObjects.some(m => m.rev === 2 && m.kind === 'source' && m.sourceId === 'src_v1_main'))
+
+      const restoreMissingOld = await fetch(`${urlB}/projects/backup/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: missingOldHistZipBuf
+      })
+      assert.equal(restoreMissingOld.status, 422)
+      const restoreMissingBody = await restoreMissingOld.json()
+      assert.equal(restoreMissingBody.code, 'MISSING_REFERENCED_OBJECTS')
+      assert.match(restoreMissingBody.message, /v2/)
+      assert.match(restoreMissingBody.message, /旧版手稿/)
+      assert.deepEqual(fs.readdirSync(rootB), [], '旧版本缺件拒绝恢复后不得留下半个工程')
+
+      // 7) 恢复完整含历史备份包 -> 逐字节读回 v2 与 v3 原文文件（磁盘 + HTTP GET 接口）
+      const restoreOk = await fetch(`${urlB}/projects/backup/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: reuseBackupBuf
+      })
+      assert.equal(restoreOk.status, 200)
+      const restored = await restoreOk.json()
+      assert.notEqual(restored.id, projectId)
+      assert.deepEqual(restored.versions, [3, 2, 1])
+
+      for (const [h, expectedBytes] of [[srcV1Hash, srcV1Bytes], [srcV2Hash, srcV2Bytes]]) {
+        const diskBytes = fs.readFileSync(path.join(rootB, restored.id, 'objects', h))
+        assert.equal(Buffer.compare(diskBytes, expectedBytes), 0, `磁盘恢复原文 ${h} 必须逐字节一致`)
+        const httpRes = await fetch(`${urlB}/projects/${restored.id}/objects/${h}`)
+        assert.equal(httpRes.status, 200)
+        const httpBytes = Buffer.from(await httpRes.arrayBuffer())
+        assert.equal(Buffer.compare(httpBytes, expectedBytes), 0, `HTTP 读回原文 ${h} 必须逐字节一致`)
+      }
+
+      // 8) 恢复仅当前 v3 备份包 -> 外链引用保持元数据且无需本地二进制，v3 正文逐字节一致
+      const restoreNoHist = await fetch(`${urlB}/projects/backup/restore`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/zip' },
+        body: onlyV2BackupBuf
+      })
+      assert.equal(restoreNoHist.status, 200)
+      const restoredV3 = await restoreNoHist.json()
+      assert.deepEqual(restoredV3.versions, [1])
+      assert.equal(restoredV3.data.sources.length, 3)
+      const v3Disk = fs.readFileSync(path.join(rootB, restoredV3.id, 'objects', srcV2Hash))
+      assert.equal(Buffer.compare(v3Disk, srcV2Bytes), 0)
+    } finally {
+      serverB.closeAllConnections?.()
+      await new Promise(resolve => serverB.close(() => resolve()))
+    }
+  } finally {
+    fs.rmSync(rootA, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    fs.rmSync(rootB, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('B07-8 区分已保存版本与未保存草稿：改名、绘制、保存中继续编辑、保存冲突与写失败均不误导导出旧版', async () => {
+  // Part A：改名未保存（取消 / 明确选旧版 / 保存并备份新版）、绘制未保存、保存冲突 409 与断网写失败
+  await withBrowserSession(async ({ page: p, url }) => {
+    await p.goto(url)
+    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('已保存 · v1'))
+    const id = await p.inputValue('#projects')
+    assert.match(await p.textContent('#backupBtn'), /v1/)
+
+    let unexpectedDownloads = 0
+    let expectDownload = false
+    p.on('download', () => {
+      if (!expectDownload) unexpectedDownloads++
+    })
+
+    // 1) 改名未保存 -> 点备份弹出草稿选择对话框，点取消不下载
+    await p.fill('#name', '验收草稿-未保存')
+    assert.match(await p.textContent('#backupBtn'), /草稿未保存/)
+    assert.match(await p.textContent('#backupBtn'), /v1/)
+    await p.click('#backupBtn')
+    await p.waitForSelector('#backupDraftDialog[open]')
+    assert.match(await p.textContent('#backupDraftMsg'), /v1/)
+    assert.match(await p.textContent('#backupDraftOld'), /v1/)
+    await p.click('#backupDraftCancel')
+    await p.waitForFunction(() => !document.querySelector('#backupDraftDialog').open)
+    await p.waitForTimeout(150)
+    assert.equal(unexpectedDownloads, 0, '取消备份不得产生下载')
+
+    // 2) 明确选择“仅备份已保存旧版 v1” -> 解包为旧版“苇岸渡口”且界面明示不含草稿
+    expectDownload = true
+    const waitOld = p.waitForEvent('download')
+    await p.click('#backupBtn')
+    await p.waitForSelector('#backupDraftDialog[open]')
+    await p.click('#backupDraftOld')
+    const oldBuf = fs.readFileSync(await (await waitOld).path())
+    expectDownload = false
+    const oldZip = await JSZip.loadAsync(oldBuf)
+    const oldDoc = JSON.parse(await oldZip.file('project.json').async('string'))
+    const oldMeta = JSON.parse(await oldZip.file('backup.json').async('string'))
+    assert.equal(oldMeta.sourceRev, 1)
+    assert.equal(oldDoc.name, '苇岸渡口')
+    assert.match(await p.textContent('#hint'), /旧版 v1/)
+    assert.match(await p.textContent('#hint'), /不含未保存草稿/)
+
+    // 3) 选择“保存并备份新版” -> 先保存 v2 再导出，解包为“验收草稿-未保存”且 sourceRev=2
+    expectDownload = true
+    const waitNew = p.waitForEvent('download')
+    await p.click('#backupBtn')
+    await p.waitForSelector('#backupDraftDialog[open]')
+    await p.click('#backupDraftSave')
+    const newBuf = fs.readFileSync(await (await waitNew).path())
+    expectDownload = false
+    const newZip = await JSZip.loadAsync(newBuf)
+    const newDoc = JSON.parse(await newZip.file('project.json').async('string'))
+    const newMeta = JSON.parse(await newZip.file('backup.json').async('string'))
+    assert.equal(newMeta.sourceRev, 2)
+    assert.equal(newDoc.name, '验收草稿-未保存')
+    assert.match(await p.textContent('#backupBtn'), /v2/)
+
+    // 4) 绘制未保存 -> 在画布第 (0, 0) 格落笔小径（当前默认工具 1，原首格为松树 3），选保存并备份 -> 导出 v3 含绘制结果
+    const box = await p.locator('#map').boundingBox()
+    await p.mouse.click(box.x + 8, box.y + 8)
+    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('未保存'))
+    expectDownload = true
+    const waitPaint = p.waitForEvent('download')
+    await p.click('#backupBtn')
+    await p.waitForSelector('#backupDraftDialog[open]')
+    await p.click('#backupDraftSave')
+    const paintBuf = fs.readFileSync(await (await waitPaint).path())
+    expectDownload = false
+    const paintZip = await JSZip.loadAsync(paintBuf)
+    const paintDoc = JSON.parse(await paintZip.file('project.json').async('string'))
+    const paintMeta = JSON.parse(await paintZip.file('backup.json').async('string'))
+    assert.equal(paintMeta.sourceRev, 3)
+    assert.equal(paintDoc.cells[0], 1, '绘制后保存并备份必须包含最新画布格子改动')
+
+    // 5) 写失败（网络中断）-> 选择“保存并备份新版”必须中止，绝不得继续导出旧版 v3
+    await p.fill('#name', '断网草稿-不该导出旧版')
+    await p.route('**/projects', route => {
+      if (route.request().method() === 'POST') return route.abort('failed')
+      return route.continue()
+    })
+    await p.click('#backupBtn')
+    await p.waitForSelector('#backupDraftDialog[open]')
+    await p.click('#backupDraftSave')
+    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('未保存'))
+    await p.waitForTimeout(200)
+    assert.equal(unexpectedDownloads, 0, '写失败时绝不得回退导出旧版')
+    await p.unroute('**/projects')
+
+    // 6) 保存冲突（409）-> 外部先写入 v4，再点“保存并备份新版”必须中止，绝不得继续导出旧版 v3
+    const serverDoc = (await postJson(url, { id, read: true })).body.data
+    const bump = await postJson(url, { id, rev: 3, data: { ...serverDoc, name: '外部窗口抢先保存' } })
+    assert.equal(bump.status, 200)
+    await p.click('#backupBtn')
+    await p.waitForSelector('#backupDraftDialog[open]')
+    await p.click('#backupDraftSave')
+    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('其他窗口已保存更新'))
+    await p.waitForTimeout(200)
+    assert.equal(unexpectedDownloads, 0, '409 冲突时绝不得回退导出旧版')
+  })
+
+  // Part B：保存中继续编辑（进行中保存等待后继续保存最新草稿；保存备份期间再次编辑则中止导出）
+  let holdRev = 2
+  let enteredResolve
+  let entered = new Promise(resolve => { enteredResolve = resolve })
+  let releaseGate
+  let gate = new Promise(resolve => { releaseGate = resolve })
+
+  const hooks = {
+    async beforeWriteTemp({ kind, rev }) {
+      if (kind === 'version' && rev === holdRev) {
+        holdRev = -1
+        enteredResolve()
+        await gate
+      }
+    }
+  }
+
+  await withBrowserSession(async ({ page: p, url }) => {
+    await p.goto(url)
+    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('已保存 · v1'))
+
+    // 1) 编辑“一改”点保存（挂起 v2）-> 保存中继续编辑“二改” -> 点备份选保存并备份 -> 放行 v2 -> 自动落盘 v3 并导出“二改”
+    await p.fill('#name', '保存中一改')
+    await p.click('#save')
+    await entered
+    await p.fill('#name', '保存中二改')
+
+    const waitLatest = p.waitForEvent('download')
+    await p.click('#backupBtn')
+    await p.waitForSelector('#backupDraftDialog[open]')
+    await p.click('#backupDraftSave')
+    releaseGate()
+
+    const latestBuf = fs.readFileSync(await (await waitLatest).path())
+    const latestZip = await JSZip.loadAsync(latestBuf)
+    const latestDoc = JSON.parse(await latestZip.file('project.json').async('string'))
+    const latestMeta = JSON.parse(await latestZip.file('backup.json').async('string'))
+    assert.equal(latestMeta.sourceRev, 3)
+    assert.equal(latestDoc.name, '保存中二改', '保存中继续编辑后备份必须包含最新二改，不得导出旧版一改')
+
+    // 2) 点“保存并备份新版”触发保存 v4 期间再次编辑“三改” -> 必须中止导出旧版 v4
+    let strayDownloads = 0
+    p.on('download', () => { strayDownloads++ })
+    holdRev = 4
+    entered = new Promise(resolve => { enteredResolve = resolve })
+    gate = new Promise(resolve => { releaseGate = resolve })
+
+    await p.fill('#name', '三改前草稿')
+    await p.click('#backupBtn')
+    await p.waitForSelector('#backupDraftDialog[open]')
+    await p.click('#backupDraftSave')
+    await entered
+    await p.fill('#name', '保存期间又产生的新草稿')
+    releaseGate()
+
+    await p.waitForFunction(() => document.querySelector('#status').textContent.includes('保存期间产生了新修改，已中止备份'))
+    await p.waitForTimeout(200)
+    assert.equal(strayDownloads, 0, '保存期间再次产生未保存修改时不得静默导出落后版本 v4')
+  }, { serverOptions: { hooks } })
+})
+

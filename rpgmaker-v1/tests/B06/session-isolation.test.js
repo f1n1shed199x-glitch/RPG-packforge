@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -48,17 +49,21 @@ function makeRichV2Bundle() {
     effects: [],
     evidence: []
   })
+  const chapterBytes = Buffer.from('第一章：苇岸渡口。\n', 'utf8')
+  const chapterHash = crypto.createHash('sha256').update(chapterBytes).digest('hex')
+  const objects = new Map(migrated.objects)
+  objects.set(chapterHash, chapterBytes)
   doc.sources.push({
     id: 'src_chap_1',
     revision: 1,
-    hash: 'a'.repeat(64),
+    hash: chapterHash,
     title: '第一章',
     encoding: 'utf-8'
   })
   doc.activities.push({ id: 'act_1', kind: 'note', text: '保留活动记录' })
   doc.extensions.customMeta = { keep: true, nested: [1, 2, 3], tag: 'v2-only' }
   assert.equal(validateDocument(doc).ok, true)
-  return { doc, objects: migrated.objects }
+  return { doc, objects }
 }
 
 test('B06-1 会话模块单元测试：任务令牌、保存中编辑保脏、保存不清空撤销栈、跨工程撤销清空与 v2 无损编辑', () => {

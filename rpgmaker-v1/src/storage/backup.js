@@ -254,68 +254,161 @@ export function scanZipCentralDirectory(buf, limits = {}) {
   return { entries, declaredTotalUncompressed }
 }
 
-function collectReferencedAssetRefs(doc) {
-  if (!doc || doc.format !== 2 || !Array.isArray(doc.assets)) return []
+function isExternalOnlySource(src) {
+  return Boolean(src && typeof src === 'object' && (src.storage === 'external' || src.externalOnly === true))
+}
+
+function collectExternalSources(doc) {
+  if (!doc || doc.format !== 2 || !Array.isArray(doc.sources)) return []
+  return doc.sources.filter(isExternalOnlySource)
+}
+
+function collectRequiredObjectRefs(doc) {
+  if (!doc || doc.format !== 2) return []
   const refs = []
-  for (const asset of doc.assets) {
-    if (!asset || typeof asset !== 'object') continue
-    const byHash = new Map()
-    for (const field of ['sourceHash', 'currentHash']) {
-      const h = asset[field]
-      if (typeof h !== 'string' || !SHA256_RE.test(h)) continue
-      if (!byHash.has(h)) byHash.set(h, [])
-      byHash.get(h).push(field)
+  if (Array.isArray(doc.assets)) {
+    for (const asset of doc.assets) {
+      if (!asset || typeof asset !== 'object') continue
+      const byHash = new Map()
+      for (const field of ['sourceHash', 'currentHash']) {
+        const h = asset[field]
+        if (typeof h !== 'string' || !SHA256_RE.test(h)) continue
+        if (!byHash.has(h)) byHash.set(h, [])
+        byHash.get(h).push(field)
+      }
+      for (const [sha256, fields] of byHash.entries()) {
+        refs.push({
+          kind: 'asset',
+          entityId: asset.id,
+          entityName: asset.name ?? asset.id,
+          assetId: asset.id,
+          assetName: asset.name ?? asset.id,
+          fields,
+          sha256
+        })
+      }
     }
-    for (const [sha256, fields] of byHash.entries()) {
+  }
+  if (Array.isArray(doc.sources)) {
+    for (const src of doc.sources) {
+      if (!src || typeof src !== 'object' || isExternalOnlySource(src)) continue
+      const h = src.hash
+      if (typeof h !== 'string' || !SHA256_RE.test(h)) continue
+      const title = src.title ?? src.id
       refs.push({
-        assetId: asset.id,
-        assetName: asset.name ?? asset.id,
-        fields,
-        sha256
+        kind: 'source',
+        entityId: src.id,
+        entityName: title,
+        sourceId: src.id,
+        sourceTitle: title,
+        assetId: src.id,
+        assetName: `源文件「${title}」`,
+        fields: ['hash'],
+        sha256: h
       })
     }
   }
   return refs
 }
 
-function collectOptionalSourceHashes(doc) {
-  if (!doc || doc.format !== 2 || !Array.isArray(doc.sources)) return []
-  const hashes = []
-  for (const src of doc.sources) {
-    if (src && typeof src.hash === 'string' && SHA256_RE.test(src.hash)) {
-      hashes.push(src.hash)
-    }
-  }
-  return hashes
+function formatMissingReportMessage(missingObjects, actionLabel) {
+  const detail = missingObjects
+    .map(m => `v${m.rev ?? '?'} ${m.kind === 'source' ? '源文件' : '素材'}「${m.entityName ?? m.assetName ?? m.entityId}」`)
+    .join('、')
+  return `缺少 ${missingObjects.length} 处引用的二进制对象（${detail}），${actionLabel}`
 }
 
 /**
  * Export an independent, verifiable project backup ZIP (`packforge-backup/1`).
- * Includes current project.json, all referenced binary objects, optional source binaries,
- * and optional version history (`history/<rev>.json`).
+ * Includes current project.json, all required referenced binary objects (assets + non-external sources)
+ * across the exported document and every selected history revision, and optional history (`history/<rev>.json`).
  */
 export async function exportProjectBackup(repo, projectId, options = {}) {
   const includeHistory = options.includeHistory !== false
   const targetRead = options.rev ?? true
 
   const loaded = await repo.readVersion(projectId, targetRead)
-  if (loaded.incomplete || (loaded.missingObjects && loaded.missingObjects.length > 0)) {
+
+  const selectedRevs = [{ rev: loaded.loadedRev, doc: loaded.data, isCurrent: true }]
+  const historyEntries = []
+  if (includeHistory) {
+    const sortedValid = [...(loaded.validVersions || [])]
+      .filter(r => r <= loaded.loadedRev)
+      .sort((a, b) => a - b)
+    for (const rev of sortedValid) {
+      const hist = rev === loaded.loadedRev ? loaded : await repo.readVersion(projectId, rev)
+      historyEntries.push({ rev, doc: hist.data })
+      if (rev !== loaded.loadedRev) {
+        selectedRevs.push({ rev, doc: hist.data, isCurrent: false })
+      }
+    }
+  }
+
+  // Strictly verify EVERY required asset and non-external source object across current doc + selected history
+  const objectBytesMap = new Map()
+  const objectStatusCache = new Map()
+  const missingObjects = []
+  const seenMissingKeys = new Set()
+
+  for (const item of selectedRevs) {
+    for (const ref of collectRequiredObjectRefs(item.doc)) {
+      let status = objectStatusCache.get(ref.sha256)
+      if (!status) {
+        try {
+          const obj = await repo.getObject(projectId, ref.sha256)
+          objectBytesMap.set(ref.sha256, obj.bytes)
+          status = { ok: true }
+        } catch (err) {
+          if (err instanceof StorageError && (err.code === 'OBJECT_NOT_FOUND' || err.code === 'OBJECT_CORRUPTED')) {
+            status = {
+              ok: false,
+              reason: err.code === 'OBJECT_CORRUPTED' ? 'corrupted_object' : 'missing_object'
+            }
+          } else {
+            throw err
+          }
+        }
+        objectStatusCache.set(ref.sha256, status)
+      }
+      if (!status.ok) {
+        const dedupeKey = `${item.rev}:${ref.kind}:${ref.entityId}:${ref.sha256}`
+        if (!seenMissingKeys.has(dedupeKey)) {
+          seenMissingKeys.add(dedupeKey)
+          missingObjects.push({
+            rev: item.rev,
+            kind: ref.kind,
+            entityId: ref.entityId,
+            entityName: ref.entityName,
+            assetId: ref.assetId,
+            assetName: ref.assetName,
+            ...(ref.sourceId ? { sourceId: ref.sourceId, sourceTitle: ref.sourceTitle } : {}),
+            fields: ref.fields,
+            sha256: ref.sha256,
+            reason: status.reason
+          })
+        }
+      }
+    }
+  }
+
+  if (missingObjects.length > 0) {
     throw new StorageError(
       422,
       'MISSING_REFERENCED_OBJECTS',
-      `当前工程缺少 ${loaded.missingObjects.length} 份素材二进制文件，无法导出完整备份`,
-      loaded.missingObjects.map(m => ({
-        path: `assets.${m.assetId}.${m.fields[0]}`,
+      formatMissingReportMessage(missingObjects, '禁止导出不完整备份'),
+      missingObjects.map(m => ({
+        path: `v${m.rev}.${m.kind === 'source' ? 'sources' : 'assets'}.${m.entityId}.${m.fields[0]}`,
         reason: m.reason,
-        entityId: m.assetId
+        entityId: m.entityId,
+        rev: m.rev,
+        sha256: m.sha256
       })),
-      { missingObjects: loaded.missingObjects }
+      { missingObjects }
     )
   }
 
   const zip = new JSZip()
   const manifestFiles = []
-  const addedObjects = new Set()
 
   const addFile = (relPath, dataBuf) => {
     const buf = Buffer.isBuffer(dataBuf) ? dataBuf : Buffer.from(dataBuf, 'utf8')
@@ -327,52 +420,28 @@ export async function exportProjectBackup(repo, projectId, options = {}) {
     })
   }
 
-  const addObjectIfMissing = async (sha256, required = true) => {
-    if (addedObjects.has(sha256)) return true
-    try {
-      const obj = await repo.getObject(projectId, sha256)
-      addedObjects.add(sha256)
-      addFile(`objects/${sha256}`, obj.bytes)
-      return true
-    } catch (err) {
-      if (!required && err instanceof StorageError && err.code === 'OBJECT_NOT_FOUND') {
-        return false
-      }
-      throw err
-    }
-  }
-
   // 1. Current document (`project.json`)
   const projectJsonBuf = Buffer.from(JSON.stringify(loaded.data, null, 2) + '\n', 'utf8')
   addFile('project.json', projectJsonBuf)
 
-  // 2. Objects referenced by current document
-  for (const ref of collectReferencedAssetRefs(loaded.data)) {
-    await addObjectIfMissing(ref.sha256, true)
-  }
-  for (const srcHash of collectOptionalSourceHashes(loaded.data)) {
-    await addObjectIfMissing(srcHash, false)
+  // 2. Deduplicated binary objects (`objects/<sha256>`)
+  for (const [sha256, bytes] of objectBytesMap.entries()) {
+    addFile(`objects/${sha256}`, bytes)
   }
 
-  // 3. Optional history revisions (`history/<rev>.json`) and their objects
+  // 3. Optional history revisions (`history/<rev>.json`)
   const historyRevs = []
-  if (includeHistory) {
-    const sortedValid = [...(loaded.validVersions || [])].sort((a, b) => a - b)
-    for (const rev of sortedValid) {
-      const hist = await repo.readVersion(projectId, rev)
-      const histBuf = Buffer.from(JSON.stringify(hist.data, null, 2) + '\n', 'utf8')
-      addFile(`history/${rev}.json`, histBuf)
-      historyRevs.push(rev)
-      for (const ref of collectReferencedAssetRefs(hist.data)) {
-        await addObjectIfMissing(ref.sha256, false)
-      }
-      for (const srcHash of collectOptionalSourceHashes(hist.data)) {
-        await addObjectIfMissing(srcHash, false)
-      }
-    }
+  for (const entry of historyEntries) {
+    const histBuf = Buffer.from(JSON.stringify(entry.doc, null, 2) + '\n', 'utf8')
+    addFile(`history/${entry.rev}.json`, histBuf)
+    historyRevs.push(entry.rev)
   }
 
   manifestFiles.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+
+  const allSourcesCount = loaded.data.format === 2 && Array.isArray(loaded.data.sources) ? loaded.data.sources.length : 0
+  const externalSourceCount = collectExternalSources(loaded.data).length
+  const bundledSourceCount = allSourcesCount - externalSourceCount
 
   const backupMeta = {
     format: BACKUP_FORMAT,
@@ -383,8 +452,10 @@ export async function exportProjectBackup(repo, projectId, options = {}) {
     name: loaded.data.name,
     includeHistory: historyRevs.length > 0,
     historyRevs,
-    objectCount: addedObjects.size,
-    sourceCount: loaded.data.format === 2 && Array.isArray(loaded.data.sources) ? loaded.data.sources.length : 0,
+    objectCount: objectBytesMap.size,
+    sourceCount: allSourcesCount,
+    bundledSourceCount,
+    externalSourceCount,
     files: manifestFiles
   }
 
@@ -676,21 +747,41 @@ export async function inspectBackupZip(zipInput, limits = {}) {
     }
   }
 
-  // Step 6: Verify all objects referenced by project.json exist in backup objects/
+  // Step 6: Verify ALL required objects (assets + non-external sources) referenced by project.json AND every history/<rev>.json
   const missingObjects = []
-  for (const ref of collectReferencedAssetRefs(projectDoc)) {
-    if (!objects.has(ref.sha256)) {
-      missingObjects.push({
-        assetId: ref.assetId,
-        assetName: ref.assetName,
-        fields: ref.fields,
-        sha256: ref.sha256,
-        reason: 'missing_object_in_backup'
-      })
+  const seenMissingKeys = new Set()
+  const docsToCheck = [{ rev: meta.sourceRev, doc: projectDoc }]
+  const historyRevs = [...historyDocs.keys()].sort((a, b) => a - b)
+  for (const rev of historyRevs) {
+    docsToCheck.push({ rev, doc: historyDocs.get(rev).doc })
+  }
+
+  for (const item of docsToCheck) {
+    for (const ref of collectRequiredObjectRefs(item.doc)) {
+      if (!objects.has(ref.sha256)) {
+        const key = `${item.rev}:${ref.kind}:${ref.entityId}:${ref.sha256}`
+        if (seenMissingKeys.has(key)) continue
+        seenMissingKeys.add(key)
+        missingObjects.push({
+          rev: item.rev,
+          kind: ref.kind,
+          entityId: ref.entityId,
+          entityName: ref.entityName,
+          assetId: ref.assetId,
+          assetName: ref.assetName,
+          ...(ref.sourceId ? { sourceId: ref.sourceId, sourceTitle: ref.sourceTitle } : {}),
+          fields: ref.fields,
+          sha256: ref.sha256,
+          reason: 'missing_object_in_backup'
+        })
+      }
     }
   }
 
-  const historyRevs = [...historyDocs.keys()].sort((a, b) => a - b)
+  const allSourcesCount = projectDoc.format === 2 && Array.isArray(projectDoc.sources) ? projectDoc.sources.length : 0
+  const externalSourceCount = collectExternalSources(projectDoc).length
+  const bundledSourceCount = allSourcesCount - externalSourceCount
+
   const summary = {
     format: BACKUP_FORMAT,
     name: projectDoc.name,
@@ -702,7 +793,9 @@ export async function inspectBackupZip(zipInput, limits = {}) {
     historyRevs,
     historyCount: historyRevs.length,
     objectCount: objects.size,
-    sourceCount: projectDoc.format === 2 && Array.isArray(projectDoc.sources) ? projectDoc.sources.length : 0,
+    sourceCount: allSourcesCount,
+    bundledSourceCount,
+    externalSourceCount,
     fileCount: declaredByPath.size,
     missingCount: missingObjects.length,
     zipBytes: zipBuffer.length,
@@ -748,11 +841,12 @@ export async function restoreBackupZip(repo, zipInput, options = {}) {
     throw new StorageError(
       422,
       'MISSING_REFERENCED_OBJECTS',
-      `备份包缺少 ${inspected.missingObjects.length} 份素材二进制文件，禁止恢复不完整工程`,
+      formatMissingReportMessage(inspected.missingObjects, '禁止恢复不完整工程'),
       inspected.missingObjects.map(m => ({
-        path: `assets.${m.assetId}.${m.fields[0]}`,
+        path: `v${m.rev}.${m.kind === 'source' ? 'sources' : 'assets'}.${m.entityId}.${m.fields[0]}`,
         reason: m.reason,
-        entityId: m.assetId,
+        entityId: m.entityId,
+        rev: m.rev,
         sha256: m.sha256
       })),
       { missingObjects: inspected.missingObjects, summary: inspected.summary }
@@ -773,8 +867,8 @@ export async function restoreBackupZip(repo, zipInput, options = {}) {
   await fsp.mkdir(stagingDir, { recursive: false })
   try {
     // 1. Stage binary objects first and verify every hash on disk
+    const stagingObjectsDir = path.join(stagingDir, 'objects')
     if (inspected.objects.size > 0) {
-      const stagingObjectsDir = path.join(stagingDir, 'objects')
       await fsp.mkdir(stagingObjectsDir, { recursive: false })
       for (const [sha256, bytes] of inspected.objects.entries()) {
         if (!SHA256_RE.test(sha256)) {
@@ -785,12 +879,14 @@ export async function restoreBackupZip(repo, zipInput, options = {}) {
     }
 
     // 2. Stage version JSON files
+    const stagedVersions = []
     if (inspected.historyDocs.size > 0) {
       const revs = [...inspected.historyDocs.keys()].sort((a, b) => a - b)
       for (const rev of revs) {
         const entry = inspected.historyDocs.get(rev)
         const canonical = Buffer.from(JSON.stringify(entry.doc), 'utf8')
         await writeVerifiedFile(path.join(stagingDir, `${rev}.json`), canonical)
+        stagedVersions.push({ rev, doc: entry.doc })
       }
       // If head revision in history does not equal project.json, append project.json as next revision
       const maxHistRev = revs[revs.length - 1]
@@ -798,17 +894,48 @@ export async function restoreBackupZip(repo, zipInput, options = {}) {
       const projStr = JSON.stringify(inspected.projectDoc)
       if (headHistStr !== projStr) {
         await writeVerifiedFile(path.join(stagingDir, `${maxHistRev + 1}.json`), Buffer.from(projStr, 'utf8'))
+        stagedVersions.push({ rev: maxHistRev + 1, doc: inspected.projectDoc })
       }
     } else {
       const canonical = Buffer.from(JSON.stringify(inspected.projectDoc), 'utf8')
       await writeVerifiedFile(path.join(stagingDir, '1.json'), canonical)
+      stagedVersions.push({ rev: 1, doc: inspected.projectDoc })
+    }
+
+    // 3. Re-verify every staged version's required asset/source objects exist on disk and match SHA-256 before commit
+    const verifiedHashes = new Set()
+    for (const item of stagedVersions) {
+      for (const ref of collectRequiredObjectRefs(item.doc)) {
+        if (verifiedHashes.has(ref.sha256)) continue
+        const objPath = path.join(stagingObjectsDir, ref.sha256)
+        let diskBytes
+        try {
+          diskBytes = await fsp.readFile(objPath)
+        } catch {
+          throw new StorageError(
+            422,
+            'MISSING_REFERENCED_OBJECTS',
+            `暂存恢复核验失败：v${item.rev} 缺少${ref.kind === 'source' ? '源文件' : '素材'}「${ref.entityName}」`,
+            [{ path: `objects/${ref.sha256}`, reason: 'staging_object_missing', entityId: ref.entityId, rev: item.rev }]
+          )
+        }
+        if (sha256Buffer(diskBytes) !== ref.sha256) {
+          throw new StorageError(
+            422,
+            'BACKUP_HASH_MISMATCH',
+            `暂存恢复核验失败：对象 ${ref.sha256} 摘要不一致`,
+            [{ path: `objects/${ref.sha256}`, reason: 'staging_hash_mismatch', entityId: ref.entityId, rev: item.rev }]
+          )
+        }
+        verifiedHashes.add(ref.sha256)
+      }
     }
 
     if (options.hooks?.beforeCommitRestore) {
       await options.hooks.beforeCommitRestore({ stagingDir, targetDir, newProjectId })
     }
 
-    // 3. Atomic commit into rootDir under new UUID
+    // 4. Atomic commit into rootDir under new UUID
     await fsp.rename(stagingDir, targetDir)
   } catch (err) {
     await fsp.rm(stagingDir, { recursive: true, force: true }).catch(() => {})

@@ -144,7 +144,13 @@ function updateControls() {
   $('add').disabled = inPlay || switching
   $('importBtn').disabled = inPlay || switching
   $('exportBtn').disabled = inPlay || switching
-  if ($('backupBtn')) $('backupBtn').disabled = inPlay || switching || !session.state.projectId
+  if ($('backupBtn')) {
+    $('backupBtn').disabled = inPlay || switching || !session.state.projectId
+    const revLabel = session.state.rev ? `v${session.state.rev}` : '未保存'
+    $('backupBtn').textContent = (session.isDirty() || snap.saveInFlight)
+      ? `备份 ZIP（草稿未保存 · 已存 ${revLabel}）`
+      : `备份 ZIP（${revLabel}）`
+  }
   if ($('restoreBackupBtn')) $('restoreBackupBtn').disabled = inPlay || switching
   $('history').disabled = inPlay || switching
   $('restore').disabled = inPlay || switching || !$('history').options.length
@@ -612,18 +618,85 @@ function askBackupRestoreConfirm(report) {
   })
 }
 
+function askBackupDraftAction(savedRev, saveInFlight) {
+  return new Promise(resolve => {
+    const dlg = $('backupDraftDialog')
+    $('backupDraftMsg').textContent = saveInFlight
+      ? `当前正在保存更新（已保存版本 v${savedRev}），且仍有未落盘修改。建议保存完成后备份最新草稿，或明确选择仅备份已保存旧版 v${savedRev}：`
+      : `当前已保存版本为 v${savedRev}，您有未保存修改尚未写入新版本。请选择处理方式：`
+    $('backupDraftOld').textContent = `仅备份已保存旧版 v${savedRev}`
+    let settled = false
+    const finish = choice => {
+      if (settled) return
+      settled = true
+      $('backupDraftSave').onclick = null
+      $('backupDraftOld').onclick = null
+      $('backupDraftCancel').onclick = null
+      dlg.oncancel = null
+      if (dlg.open) dlg.close()
+      resolve(choice)
+    }
+    $('backupDraftSave').onclick = () => finish('save')
+    $('backupDraftOld').onclick = () => finish('old')
+    $('backupDraftCancel').onclick = () => finish('cancel')
+    dlg.oncancel = e => { e.preventDefault(); finish('cancel') }
+    dlg.showModal()
+  })
+}
+
 if ($('backupBtn')) {
   $('backupBtn').onclick = async () => {
     if (player !== null || switching || !session.state.projectId) return
+
+    const hasDraft = session.isDirty() || session.state.saveInFlight || Boolean(inFlightSavePromise)
+    let exportRev = session.state.rev
+    let exportedOldOnly = false
+
+    if (hasDraft) {
+      const savedRevAtPrompt = session.state.rev
+      const choice = await askBackupDraftAction(
+        savedRevAtPrompt,
+        session.state.saveInFlight || Boolean(inFlightSavePromise)
+      )
+      if (choice === 'cancel') return
+      if (choice === 'old') {
+        exportedOldOnly = true
+        exportRev = savedRevAtPrompt
+      } else {
+        // Save-then-backup: wait for any in-flight save, save remaining draft, and abort on ANY failure or new edit
+        if (inFlightSavePromise) {
+          const prevOk = await inFlightSavePromise
+          if (!prevOk) return
+        }
+        if (session.isDirty()) {
+          const ok = await saveCurrentProject()
+          if (!ok) {
+            // saveCurrentProject already reported the conflict/write failure; never fall back to exporting the old version
+            return
+          }
+        }
+        if (session.isDirty() || session.state.saveInFlight) {
+          say('保存期间产生了新修改，已中止备份；请保存最新草稿后再导出')
+          return
+        }
+        exportRev = session.state.rev
+      }
+    }
+
     const job = session.beginJob('backup-export')
     try {
-      const { blob, filename } = await exportProjectBackupZip(session.state.projectId, {
+      const { blob, filename, sourceRev, size } = await exportProjectBackupZip(session.state.projectId, {
         includeHistory: true,
+        rev: exportRev,
         signal: job.signal
       })
       if (!session.canApplyJob(job.token)) return
       download(blob, filename)
-      hint('已导出独立工程备份 ZIP（含当前文档、二进制素材与历史版本）')
+      if (exportedOldOnly) {
+        hint(`已单独导出已保存旧版 v${sourceRev} 备份 ZIP（不含未保存草稿，${size} B）`)
+      } else {
+        hint(`已导出已保存版本 v${sourceRev} 独立工程备份 ZIP（${size} B）`)
+      }
     } catch (err) {
       if (session.canApplyJob(job.token)) say('备份导出失败：' + formatApiError(err))
     } finally {

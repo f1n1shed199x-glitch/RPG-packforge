@@ -466,31 +466,93 @@ export function createProjectRepository(root, options = {}) {
     }
   }
 
-  function collectReferencedObjectRefs(doc) {
-    if (!doc || doc.format !== 2 || !Array.isArray(doc.assets)) return []
+  function isExternalOnlySource(src) {
+    return Boolean(src && typeof src === 'object' && (src.storage === 'external' || src.externalOnly === true))
+  }
+
+  function collectExternalSourceRefs(doc) {
+    if (!doc || doc.format !== 2 || !Array.isArray(doc.sources)) return []
     const refs = []
-    for (const asset of doc.assets) {
-      if (!asset || typeof asset !== 'object') continue
-      const byHash = new Map()
-      for (const field of ['sourceHash', 'currentHash']) {
-        const h = asset[field]
-        if (typeof h !== 'string' || !SHA256_RE.test(h)) continue
-        if (!byHash.has(h)) byHash.set(h, [])
-        byHash.get(h).push(field)
+    for (const src of doc.sources) {
+      if (!isExternalOnlySource(src)) continue
+      refs.push({
+        kind: 'external_source',
+        entityId: src.id,
+        entityName: src.title ?? src.id,
+        sourceId: src.id,
+        sourceTitle: src.title ?? src.id,
+        sha256: typeof src.hash === 'string' ? src.hash : null
+      })
+    }
+    return refs
+  }
+
+  function collectReferencedObjectRefs(doc) {
+    if (!doc || doc.format !== 2) return []
+    const refs = []
+    if (Array.isArray(doc.assets)) {
+      for (const asset of doc.assets) {
+        if (!asset || typeof asset !== 'object') continue
+        const byHash = new Map()
+        for (const field of ['sourceHash', 'currentHash']) {
+          const h = asset[field]
+          if (typeof h !== 'string' || !SHA256_RE.test(h)) continue
+          if (!byHash.has(h)) byHash.set(h, [])
+          byHash.get(h).push(field)
+        }
+        for (const [sha256, fields] of byHash.entries()) {
+          refs.push({
+            kind: 'asset',
+            entityId: asset.id,
+            entityName: asset.name ?? asset.id,
+            assetId: asset.id,
+            assetName: asset.name ?? asset.id,
+            fields,
+            sha256
+          })
+        }
       }
-      for (const [sha256, fields] of byHash.entries()) {
+    }
+    if (Array.isArray(doc.sources)) {
+      for (const src of doc.sources) {
+        if (!src || typeof src !== 'object' || isExternalOnlySource(src)) continue
+        const h = src.hash
+        if (typeof h !== 'string' || !SHA256_RE.test(h)) continue
+        const label = src.title ?? src.id
         refs.push({
-          assetId: asset.id,
-          assetName: asset.name ?? asset.id,
-          fields,
-          sha256
+          kind: 'source',
+          entityId: src.id,
+          entityName: label,
+          sourceId: src.id,
+          sourceTitle: label,
+          assetId: src.id,
+          assetName: `源文件「${label}」`,
+          fields: ['hash'],
+          sha256: h
         })
       }
     }
     return refs
   }
 
-  async function verifyReferencedObjects(id, doc) {
+  function formatMissingObjectsWarning(missingObjects) {
+    if (!missingObjects || !missingObjects.length) return null
+    const hasAsset = missingObjects.some(m => m.kind !== 'source')
+    const hasSource = missingObjects.some(m => m.kind === 'source')
+    const noun = hasAsset && hasSource
+      ? '素材/源文件二进制文件'
+      : hasSource
+        ? '文字源文件二进制文件'
+        : '素材二进制文件'
+    const labels = missingObjects.map(m =>
+      m.kind === 'source'
+        ? `源文件「${m.entityName ?? m.sourceTitle ?? m.entityId}」`
+        : (m.assetName ?? m.entityName ?? m.assetId)
+    )
+    return `缺少 ${missingObjects.length} 份${noun}：${labels.join('、')}`
+  }
+
+  async function verifyReferencedObjects(id, doc, rev = null) {
     const refs = collectReferencedObjectRefs(doc)
     if (!refs.length) return []
     const statusCache = new Map()
@@ -513,8 +575,13 @@ export function createProjectRepository(root, options = {}) {
       }
       if (!check.ok) {
         missing.push({
+          kind: ref.kind,
+          ...(Number.isInteger(rev) ? { rev } : {}),
+          entityId: ref.entityId,
+          entityName: ref.entityName,
           assetId: ref.assetId,
           assetName: ref.assetName,
+          ...(ref.sourceId ? { sourceId: ref.sourceId, sourceTitle: ref.sourceTitle } : {}),
           fields: ref.fields,
           sha256: ref.sha256,
           reason: check.reason
@@ -559,11 +626,10 @@ export function createProjectRepository(root, options = {}) {
 
       const headDamaged = headDoc === null
       const refDoc = headDoc ?? latestValidDoc
-      const missingObjects = refDoc ? await verifyReferencedObjects(id, refDoc) : []
+      const refRev = headDoc ? headRev : latestValidRev
+      const missingObjects = refDoc ? await verifyReferencedObjects(id, refDoc, refRev) : []
       const incomplete = missingObjects.length > 0
-      const missingWarn = incomplete
-        ? `缺少 ${missingObjects.length} 份素材二进制文件：${missingObjects.map(m => m.assetName).join('、')}`
-        : null
+      const missingWarn = formatMissingObjectsWarning(missingObjects)
 
       let name
       let warning = null
@@ -649,10 +715,8 @@ export function createProjectRepository(root, options = {}) {
       )
     }
 
-    const missingObjects = await verifyReferencedObjects(id, loaded.data)
-    const warning = missingObjects.length
-      ? `缺少 ${missingObjects.length} 份素材二进制文件：${missingObjects.map(m => m.assetName).join('、')}`
-      : null
+    const missingObjects = await verifyReferencedObjects(id, loaded.data, targetRev)
+    const warning = formatMissingObjectsWarning(missingObjects)
 
     return {
       id,
@@ -729,17 +793,17 @@ export function createProjectRepository(root, options = {}) {
             )
           }
         }
-        // Verify ALL binary objects referenced by v2 assets exist and pass SHA-256 integrity BEFORE publishing version JSON.
-        const missingObjects = await verifyReferencedObjects(projectId, data)
+        // Verify ALL binary objects referenced by v2 assets and non-external sources exist and pass SHA-256 BEFORE publishing version JSON.
+        const missingObjects = await verifyReferencedObjects(projectId, data, nextRev)
         if (missingObjects.length > 0) {
           throw new StorageError(
             422,
             'MISSING_REFERENCED_OBJECTS',
-            `缺少 ${missingObjects.length} 份素材二进制文件，拒绝发布不完整版本`,
+            `${formatMissingObjectsWarning(missingObjects)}，拒绝发布不完整版本`,
             missingObjects.map(m => ({
-              path: `assets.${m.assetId}.${m.fields[0]}`,
+              path: `${m.kind === 'source' ? 'sources' : 'assets'}.${m.entityId}.${m.fields[0]}`,
               reason: m.reason,
-              entityId: m.assetId,
+              entityId: m.entityId,
               sha256: m.sha256
             })),
             { missingObjects }
@@ -829,6 +893,7 @@ export function createProjectRepository(root, options = {}) {
     getObject,
     scanVersions,
     verifyReferencedObjects,
-    collectReferencedObjectRefs
+    collectReferencedObjectRefs,
+    collectExternalSourceRefs
   }
 }

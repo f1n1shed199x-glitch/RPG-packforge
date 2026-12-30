@@ -184,13 +184,14 @@ export function serve(root, port = 0, options = {}) {
         }
         const exported = await exportProjectBackup(repo, projectId, { includeHistory, rev })
         res.writeHead(200, {
-          'Content-Type': 'application/zip',
+          'Content-Type': 'application/octet-stream',
           'Content-Length': String(exported.zipBuffer.length),
-          'Content-Disposition': `attachment; filename="${exported.filename}"`,
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
           'X-Backup-Format': exported.meta.format,
-          'X-Backup-Source-Rev': String(exported.meta.sourceRev)
+          'X-Backup-Source-Rev': String(exported.meta.sourceRev),
+          'X-Backup-Bytes': String(exported.zipBuffer.length),
+          'X-Backup-Filename': exported.filename
         })
         return res.end(exported.zipBuffer)
       }
