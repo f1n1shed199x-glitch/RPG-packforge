@@ -100,6 +100,37 @@ import {
   buildAssetReleasePackPlan,
   createAssetReleaseZip
 } from './src/export/assets.js'
+import {
+  createMapInDoc,
+  duplicateMapInDoc,
+  renameMapInDoc,
+  deleteMapInDoc,
+  addLayerToMap,
+  renameLayerInMap,
+  setLayerVisibility,
+  setLayerLocked,
+  moveLayerRelative,
+  deleteLayerFromMap,
+  previewMapResize,
+  applyMapResize
+} from './src/map/document.js'
+import {
+  VIEWPORT_ZOOM_PRESETS,
+  clampZoom,
+  normalizeDpr,
+  createViewport,
+  computeBackingSize,
+  fitViewportToMap,
+  zoomViewportAt,
+  panViewport,
+  clientToTile,
+  stepZoom
+} from './src/map/viewport.js'
+import {
+  buildAssetImageKey,
+  createMapRenderCache,
+  renderMapViewport
+} from './src/map/render.js'
 
 const $ = id => document.getElementById(id)
 const map = $('map')
@@ -111,11 +142,23 @@ let switchSeq = 0
 let loadWarning = ''
 let inFlightSavePromise = null
 let selectedAssetId = null
+let selectedMapId = null
+let selectedLayerId = null
 let libReportState = { text: '', hasError: false }
 let player = null
 let tool = { kind: 'tile', tile: 1 }
 let stroke = null
 const activeExportJobs = new Map()
+
+// M02: v2 viewport & project-scoped render caches (strictly UI state, never mutates map data)
+let v2Viewport = createViewport({ zoom: 1, panX: 0, panY: 0, showGrid: true })
+let v2ViewportMapKey = null
+let v2HoverTile = null
+let v2PickedTile = null
+let v2SpaceDown = false
+let v2PanDrag = null
+const v2RenderCache = createMapRenderCache({ maxEntries: 64 })
+const v2AssetImages = new Map()
 
 function getActiveExportHashes() {
   const out = []
@@ -184,56 +227,213 @@ function tile(c, n, i = 0) {
   }
 }
 
+function getActiveV2Map(doc) {
+  if (!doc || doc.format !== 2 || !Array.isArray(doc.maps) || doc.maps.length === 0) return null
+  if (selectedMapId) {
+    const found = doc.maps.find(m => m && m.id === selectedMapId)
+    if (found) return found
+  }
+  return doc.maps[0]
+}
+
+function deterministicFrameColor(frameId) {
+  const paletteColors = ['#548c7a', '#6d82b0', '#b8834b', '#8d6aa6', '#4a98a8', '#b05d68']
+  const str = String(frameId || '')
+  let hash = 0
+  for (let i = 0; i < str.length; i++) hash = (hash * 31 + str.charCodeAt(i)) | 0
+  return paletteColors[Math.abs(hash) % paletteColors.length]
+}
+
+function resolveV2AssetImage(projectId, asset) {
+  if (!projectId || !asset?.currentHash) return null
+  const key = buildAssetImageKey(projectId, asset.currentHash)
+  const existing = v2AssetImages.get(key)
+  if (existing) {
+    return existing.status === 'loaded' ? existing.img : null
+  }
+  const img = new Image()
+  const entry = { status: 'loading', img, projectId, sha256: asset.currentHash }
+  v2AssetImages.set(key, entry)
+  img.onload = () => {
+    entry.status = 'loaded'
+    if (session.state.projectId === projectId && isV2()) {
+      draw()
+    }
+  }
+  img.onerror = () => {
+    entry.status = 'error'
+  }
+  img.src = `/projects/${encodeURIComponent(projectId)}/objects/${asset.currentHash}`
+  return null
+}
+
+function getV2CanvasCssSize() {
+  const rect = map.getBoundingClientRect()
+  const cssWidth = rect.width > 0 ? rect.width : (map.clientWidth > 0 ? map.clientWidth : 640)
+  const cssHeight = rect.height > 0 ? rect.height : (map.clientHeight > 0 ? map.clientHeight : 448)
+  return { cssWidth, cssHeight, rect }
+}
+
+function syncV2CanvasBacking() {
+  const { cssWidth, cssHeight } = getV2CanvasCssSize()
+  const dpr = normalizeDpr(window.devicePixelRatio || 1)
+  const backing = computeBackingSize(cssWidth, cssHeight, dpr)
+  if (map.width !== backing.backingWidth) map.width = backing.backingWidth
+  if (map.height !== backing.backingHeight) map.height = backing.backingHeight
+  return backing
+}
+
+function syncV2ViewportToolbar() {
+  const bar = $('v2ViewportBar')
+  if (!bar) return
+  bar.hidden = !isV2()
+  const sel = $('vpZoomSelect')
+  if (sel) {
+    const z = clampZoom(v2Viewport.zoom)
+    const presetMatch = VIEWPORT_ZOOM_PRESETS.find(p => Math.abs(p - z) < 0.005)
+    let customOpt = sel.querySelector('option[data-custom="1"]')
+    if (presetMatch !== undefined) {
+      if (customOpt) customOpt.remove()
+      sel.value = String(presetMatch)
+    } else {
+      if (!customOpt) {
+        customOpt = document.createElement('option')
+        customOpt.dataset.custom = '1'
+        sel.append(customOpt)
+      }
+      const rounded = Number(z.toFixed(4))
+      customOpt.value = String(rounded)
+      customOpt.textContent = `${Math.round(z * 100)}%`
+      sel.value = customOpt.value
+    }
+  }
+  const cur = $('vpCursor')
+  if (cur) {
+    cur.textContent = v2HoverTile ? `格 (${v2HoverTile.x}, ${v2HoverTile.y})` : '无目标'
+  }
+}
+
+function computeLoadedAssetsToken(projectId, doc, activeMap) {
+  if (!projectId || !doc || !activeMap) return 'none'
+  const assetById = new Map((doc.assets || []).map(a => [a.id, a]))
+  const hashes = new Set()
+  for (const layer of activeMap.layers || []) {
+    if (!layer || !layer.visible || !Array.isArray(layer.cells)) continue
+    for (const cell of layer.cells) {
+      if (!cell) continue
+      const asset = assetById.get(cell.assetId)
+      if (!asset?.currentHash) continue
+      const key = buildAssetImageKey(projectId, asset.currentHash)
+      const entry = v2AssetImages.get(key)
+      if (entry && entry.status === 'loaded') {
+        hashes.add(asset.currentHash.slice(0, 12))
+      } else {
+        // Trigger image fetch early so PNG tiles decode promptly
+        resolveV2AssetImage(projectId, asset)
+      }
+    }
+  }
+  return Array.from(hashes).sort().join(',') || 'fallback'
+}
+
 function drawV2ReadOnlyPreview(doc) {
-  ctx.clearRect(0, 0, map.width, map.height)
-  ctx.fillStyle = '#15202b'
-  ctx.fillRect(0, 0, map.width, map.height)
-  const firstMap = Array.isArray(doc.maps) && doc.maps.length > 0 ? doc.maps[0] : null
-  if (!firstMap) {
-    if ($('mapDim')) $('mapDim').textContent = 'v2 只读预览'
+  map.classList.add('v2-viewport-canvas')
+  const backing = syncV2CanvasBacking()
+  const activeMap = getActiveV2Map(doc)
+  if (!activeMap) {
+    ctx.setTransform(backing.dpr, 0, 0, backing.dpr, 0, 0)
+    ctx.clearRect(0, 0, backing.cssWidth, backing.cssHeight)
+    ctx.fillStyle = '#15202b'
+    ctx.fillRect(0, 0, backing.cssWidth, backing.cssHeight)
+    if ($('mapDim')) $('mapDim').textContent = 'v2 无地图'
     ctx.fillStyle = '#94aab8'
     ctx.font = '15px system-ui'
-    ctx.fillText('v2 工程（无地图层，所有 v2 字段已只读保留）', 24, 42)
+    ctx.fillText('v2 工程（暂无地图，可在右侧多地图管理新建地图）', 24, 42)
+    v2HoverTile = null
+    v2PickedTile = null
+    map.dataset.vpZoom = String(v2Viewport.zoom)
+    map.dataset.vpPanX = String(v2Viewport.panX)
+    map.dataset.vpPanY = String(v2Viewport.panY)
+    map.dataset.vpDpr = String(backing.dpr)
+    map.dataset.hoverTile = ''
+    map.dataset.pickedTile = ''
+    syncV2ViewportToolbar()
     return
   }
-  if ($('mapDim')) $('mapDim').textContent = `${firstMap.width} × ${firstMap.height} (v2 只读)`
-  const tilePx = Math.max(4, Math.min(32, Math.floor(Math.min(map.width / firstMap.width, map.height / firstMap.height))))
-  const layer = Array.isArray(firstMap.layers) ? firstMap.layers.find(l => l.visible) || firstMap.layers[0] : null
-  if (layer && Array.isArray(layer.cells)) {
-    for (let i = 0; i < layer.cells.length; i++) {
-      const cell = layer.cells[i]
-      if (!cell) continue
-      const x = (i % firstMap.width) * tilePx
-      const y = Math.floor(i / firstMap.width) * tilePx
-      ctx.save()
-      ctx.translate(x, y)
-      ctx.scale(tilePx / 32, tilePx / 32)
+
+  const projectId = session.state.projectId || 'anon'
+  const mapKey = `${projectId}::${activeMap.id}`
+  if (v2ViewportMapKey !== mapKey) {
+    v2Viewport = fitViewportToMap(activeMap, backing.cssWidth, backing.cssHeight, {
+      showGrid: $('grid').checked
+    })
+    v2ViewportMapKey = mapKey
+    v2HoverTile = null
+    v2PickedTile = null
+  }
+  v2Viewport = { ...v2Viewport, showGrid: $('grid').checked }
+
+  if ($('mapDim')) {
+    $('mapDim').textContent = `${activeMap.name} · ${activeMap.width} × ${activeMap.height} · ${activeMap.layers.length} 层`
+  }
+
+  const assetsReadyToken = computeLoadedAssetsToken(projectId, doc, activeMap)
+  const stats = renderMapViewport(ctx, {
+    projectId,
+    doc,
+    map: activeMap,
+    viewport: v2Viewport,
+    cssWidth: backing.cssWidth,
+    cssHeight: backing.cssHeight,
+    dpr: backing.dpr,
+    cache: v2RenderCache,
+    resolveAssetImage: asset => resolveV2AssetImage(projectId, asset),
+    assetsReadyToken,
+    drawFallbackTile: (c, cell, idx, dx, dy, dw, dh) => {
       const terrainMatch = /^frame_terrain_([0-5])$/.exec(cell.frameId || '')
       if (terrainMatch) {
-        tile(ctx, Number(terrainMatch[1]), i)
+        c.save()
+        c.translate(dx, dy)
+        c.scale(dw / 32, dh / 32)
+        tile(c, Number(terrainMatch[1]), idx)
+        c.restore()
       } else {
-        ctx.fillStyle = '#4e798c'
-        ctx.fillRect(0, 0, 32, 32)
-        ctx.strokeStyle = '#85e0be66'
-        ctx.strokeRect(1, 1, 30, 30)
+        c.fillStyle = deterministicFrameColor(cell.frameId)
+        c.fillRect(dx, dy, dw, dh)
+        c.strokeStyle = '#e7eced44'
+        c.strokeRect(dx + 0.5, dy + 0.5, Math.max(1, dw - 1), Math.max(1, dh - 1))
       }
-      if ($('grid').checked) {
-        ctx.strokeStyle = '#122e3733'
-        ctx.strokeRect(0.5, 0.5, 32, 32)
+    },
+    drawObject: (c, obj, ox, oy, tw, th) => {
+      if (obj.kind === 'spawn' || obj.kind === 'npc') {
+        c.save()
+        c.translate(ox, oy)
+        c.scale(tw / 32, th / 32)
+        tile(c, obj.kind === 'spawn' ? 6 : 7)
+        c.restore()
+      } else if (obj.kind === 'door') {
+        c.save()
+        c.fillStyle = '#ffd875aa'
+        c.strokeStyle = '#ffd875'
+        c.fillRect(ox + 1, oy + 1, Math.max(2, tw - 2), Math.max(2, th - 2))
+        c.strokeRect(ox + 0.5, oy + 0.5, Math.max(2, tw - 1), Math.max(2, th - 1))
+        c.restore()
       }
-      ctx.restore()
-    }
-  }
-  if (Array.isArray(firstMap.objects)) {
-    for (const obj of firstMap.objects) {
-      if (obj.kind !== 'spawn' && obj.kind !== 'npc') continue
-      ctx.save()
-      ctx.translate(obj.x * tilePx, obj.y * tilePx)
-      ctx.scale(tilePx / 32, tilePx / 32)
-      tile(ctx, obj.kind === 'spawn' ? 6 : 7)
-      ctx.restore()
-    }
-  }
+    },
+    hoverTile: v2HoverTile
+  })
+
+  map.dataset.vpZoom = String(v2Viewport.zoom)
+  map.dataset.vpPanX = String(v2Viewport.panX)
+  map.dataset.vpPanY = String(v2Viewport.panY)
+  map.dataset.vpDpr = String(backing.dpr)
+  map.dataset.hoverTile = v2HoverTile ? `${v2HoverTile.x},${v2HoverTile.y}` : ''
+  map.dataset.pickedTile = v2PickedTile ? `${v2PickedTile.x},${v2PickedTile.y}` : ''
+  map.dataset.drawnTiles = String(stats.drawnTiles)
+  map.dataset.cacheHits = String(stats.cacheHits)
+  map.dataset.cacheMisses = String(stats.cacheMisses)
+  map.dataset.cacheKeys = stats.cacheKeys.join('|')
+  syncV2ViewportToolbar()
 }
 
 function updateControls() {
@@ -285,6 +485,19 @@ function updateControls() {
   if ($('assetDownloadBtn')) $('assetDownloadBtn').disabled = inPlay || switching || !selectedAssetId
   if ($('assetRemoveBtn')) $('assetRemoveBtn').disabled = inPlay || switching || !selectedAssetId
 
+  const hasV2Map = isV2() && Boolean(getActiveV2Map(currentDoc()))
+  if ($('v2MapSelect')) $('v2MapSelect').disabled = inPlay || switching || !hasV2Map
+  if ($('v2MapNewBtn')) $('v2MapNewBtn').disabled = inPlay || switching || !isV2()
+  if ($('v2MapDupBtn')) $('v2MapDupBtn').disabled = inPlay || switching || !hasV2Map
+  if ($('v2MapRenameBtn')) $('v2MapRenameBtn').disabled = inPlay || switching || !hasV2Map
+  if ($('v2MapResizeBtn')) $('v2MapResizeBtn').disabled = inPlay || switching || !hasV2Map
+  if ($('v2MapDeleteBtn')) $('v2MapDeleteBtn').disabled = inPlay || switching || !hasV2Map
+  if ($('v2LayerAddBtn')) $('v2LayerAddBtn').disabled = inPlay || switching || !hasV2Map
+  if ($('vpZoomOut')) $('vpZoomOut').disabled = inPlay || switching || !hasV2Map
+  if ($('vpZoomIn')) $('vpZoomIn').disabled = inPlay || switching || !hasV2Map
+  if ($('vpZoomSelect')) $('vpZoomSelect').disabled = inPlay || switching || !hasV2Map
+  if ($('vpFit')) $('vpFit').disabled = inPlay || switching || !hasV2Map
+
   const fields = getEditableFieldsFromDoc(currentDoc())
   $('name').disabled = inPlay || switching
   $('actor').disabled = inPlay || switching
@@ -314,6 +527,12 @@ function draw() {
     updateControls()
     return
   }
+  map.classList.remove('v2-viewport-canvas', 'is-pan-ready', 'is-panning')
+  if ($('v2ViewportBar')) $('v2ViewportBar').hidden = true
+  if (map.width !== 640) map.width = 640
+  if (map.height !== 448) map.height = 448
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  ctx.imageSmoothingEnabled = false
   if ($('mapDim')) $('mapDim').textContent = `${W} × ${H}`
   doc.cells.forEach((n, i) => {
     ctx.save()
@@ -561,6 +780,7 @@ function renderAssetLibrary() {
 function render() {
   palette()
   renderAssetLibrary()
+  renderMapWorkbench()
   const fields = getEditableFieldsFromDoc(currentDoc())
   $('name').value = fields.name
   $('actor').value = fields.actor
@@ -624,24 +844,115 @@ function finishStroke() {
   if (JSON.stringify(before) !== JSON.stringify(currentDoc())) record(before)
 }
 
+function endV2PanDrag() {
+  if (!v2PanDrag) return
+  v2PanDrag = null
+  map.classList.remove('is-panning')
+}
+
 map.oncontextmenu = e => e.preventDefault()
 map.onpointerdown = e => {
-  if (player !== null || switching || stroke || !isV1()) return
+  if (player !== null || switching) return
+  if (isV2()) {
+    const activeMap = getActiveV2Map(currentDoc())
+    if (!activeMap) return
+    if ((v2SpaceDown && e.button === 0) || e.button === 1) {
+      e.preventDefault()
+      map.setPointerCapture(e.pointerId)
+      v2PanDrag = { pointerId: e.pointerId, lastClientX: e.clientX, lastClientY: e.clientY }
+      map.classList.add('is-panning')
+      return
+    }
+    if (e.button !== 0) return
+    const pick = clientToTile(v2Viewport, activeMap, e.clientX, e.clientY, map.getBoundingClientRect())
+    v2HoverTile = pick
+    v2PickedTile = pick
+    draw()
+    if (pick) {
+      hint(`已拾取格 (${pick.x}, ${pick.y}) · 索引 ${pick.index}`)
+    } else {
+      hint('画布外或地图范围外 · 无目标')
+    }
+    return
+  }
+  if (stroke || !isV1()) return
   if (e.button === 2) { const i = index(e); if (i >= 0) choose(currentDoc().cells[i]); return }
   if (e.button !== 0) return
   map.setPointerCapture(e.pointerId)
   stroke = structuredClone(currentDoc())
   paint(e)
 }
-map.onpointermove = paint
-map.onpointerup = finishStroke
+map.onpointermove = e => {
+  if (isV2()) {
+    if (player !== null || switching) return
+    const activeMap = getActiveV2Map(currentDoc())
+    if (!activeMap) return
+    if (v2PanDrag && e.pointerId === v2PanDrag.pointerId) {
+      const dx = e.clientX - v2PanDrag.lastClientX
+      const dy = e.clientY - v2PanDrag.lastClientY
+      v2PanDrag.lastClientX = e.clientX
+      v2PanDrag.lastClientY = e.clientY
+      v2Viewport = panViewport(v2Viewport, dx, dy)
+      draw()
+      return
+    }
+    const nextHover = clientToTile(v2Viewport, activeMap, e.clientX, e.clientY, map.getBoundingClientRect())
+    const prevKey = v2HoverTile ? `${v2HoverTile.x},${v2HoverTile.y}` : ''
+    const nextKey = nextHover ? `${nextHover.x},${nextHover.y}` : ''
+    v2HoverTile = nextHover
+    if (prevKey !== nextKey) {
+      draw()
+    } else {
+      syncV2ViewportToolbar()
+    }
+    return
+  }
+  paint(e)
+}
+map.onpointerup = e => {
+  if (v2PanDrag && e.pointerId === v2PanDrag.pointerId) {
+    endV2PanDrag()
+    return
+  }
+  finishStroke()
+}
 map.onpointercancel = () => {
+  if (v2PanDrag) {
+    endV2PanDrag()
+    return
+  }
   if (!stroke) return
   session.state.doc = stroke
   stroke = null
   draw()
 }
-map.onlostpointercapture = finishStroke
+map.onlostpointercapture = () => {
+  if (v2PanDrag) {
+    endV2PanDrag()
+    return
+  }
+  finishStroke()
+}
+map.addEventListener('pointerleave', () => {
+  if (!isV2() || v2PanDrag) return
+  if (v2HoverTile !== null) {
+    v2HoverTile = null
+    draw()
+  }
+})
+map.addEventListener('wheel', e => {
+  if (!isV2() || player !== null || switching) return
+  const activeMap = getActiveV2Map(currentDoc())
+  if (!activeMap) return
+  e.preventDefault()
+  const rect = map.getBoundingClientRect()
+  const focusCssX = e.clientX - rect.left
+  const focusCssY = e.clientY - rect.top
+  const factor = e.deltaY < 0 ? 1.25 : (1 / 1.25)
+  v2Viewport = zoomViewportAt(v2Viewport, v2Viewport.zoom * factor, focusCssX, focusCssY)
+  v2HoverTile = clientToTile(v2Viewport, activeMap, e.clientX, e.clientY, rect)
+  draw()
+}, { passive: false })
 
 function formatApiError(err) {
   if (err instanceof TypeError) return '网络断开或服务不可达，请重试保存'
@@ -684,12 +995,21 @@ async function openLoadedProject(result) {
   }
   loadWarning = result?.incomplete && result?.warning ? result.warning : ''
   selectedAssetId = null
+  selectedMapId = null
+  selectedLayerId = null
+  v2ViewportMapKey = null
+  v2HoverTile = null
+  v2PickedTile = null
+  v2SpaceDown = false
+  v2PanDrag = null
+  map.classList.remove('is-pan-ready', 'is-panning')
   closeSliceDialog()
   closePixelEditor()
   closeWalkAnimDialog()
   closeAssetRefDialog()
   closeAssetTrashDialog()
   closeAssetPackDialog()
+  closeAllMapDialogs()
   setLibReport('')
   if ($('libSearch')) $('libSearch').value = ''
   if ($('libFilterKind')) $('libFilterKind').value = 'all'
@@ -1082,6 +1402,14 @@ window.onkeydown = e => {
     if (!inTextField && e.ctrlKey && e.key.toLowerCase() === 'y') {
       e.preventDefault()
       $('redo').click()
+      return
+    }
+    if (!inTextField && activeTag !== 'SELECT' && isV2() && e.code === 'Space' && !document.querySelector('dialog[open]')) {
+      e.preventDefault()
+      if (!v2SpaceDown) {
+        v2SpaceDown = true
+        map.classList.add('is-pan-ready')
+      }
     }
     return
   }
@@ -4604,6 +4932,731 @@ if ($('assetPackDialog')) {
     closeAssetPackDialog()
   }
 }
+
+// ─── M01: Multi-Map, Dimension Resize & Layer Workbench ───
+
+let renameLayerTargetId = null
+let resizeDialogState = {
+  mapId: null,
+  lastPreview: null,
+  objectCoords: new Map(),      // objId -> { xStr, yStr }
+  incomingDoorCoords: new Map() // `${sourceMapId}:${doorId}` -> { xStr, yStr }
+}
+
+function closeAllMapDialogs() {
+  for (const id of ['v2MapCreateDialog', 'v2MapRenameDialog', 'v2LayerRenameDialog', 'v2MapResizeDialog']) {
+    const dlg = $(id)
+    if (dlg?.open) dlg.close()
+  }
+  renameLayerTargetId = null
+  resizeDialogState = {
+    mapId: null,
+    lastPreview: null,
+    objectCoords: new Map(),
+    incomingDoorCoords: new Map()
+  }
+}
+
+function renderMapWorkbench() {
+  const section = $('mapWorkbenchSection')
+  if (!section) return
+  if (!isV2()) {
+    section.hidden = true
+    return
+  }
+  section.hidden = false
+
+  const doc = currentDoc()
+  const maps = Array.isArray(doc.maps) ? doc.maps : []
+  if ($('v2MapCount')) $('v2MapCount').textContent = String(maps.length)
+
+  // Keep selectedMapId valid without pushing undo history
+  if (!maps.some(m => m && m.id === selectedMapId)) {
+    selectedMapId = maps.length > 0 ? maps[0].id : null
+  }
+
+  const sel = $('v2MapSelect')
+  if (sel) {
+    sel.replaceChildren()
+    if (maps.length === 0) {
+      sel.append(new Option('（暂无地图）', ''))
+    } else {
+      for (const m of maps) {
+        sel.append(new Option(`${m.name} (${m.width}×${m.height})`, m.id))
+      }
+      if (selectedMapId) sel.value = selectedMapId
+    }
+  }
+
+  const activeMap = getActiveV2Map(doc)
+  const layerList = $('v2LayerList')
+  if (!layerList) return
+  layerList.replaceChildren()
+
+  if (!activeMap) {
+    selectedLayerId = null
+    if ($('v2LayerCount')) $('v2LayerCount').textContent = '0'
+    const empty = document.createElement('div')
+    empty.className = 'asset-empty'
+    empty.textContent = '点击「＋ 新建地图」开始创建多地图与图层'
+    layerList.append(empty)
+    return
+  }
+
+  const layers = Array.isArray(activeMap.layers) ? activeMap.layers : []
+  if ($('v2LayerCount')) $('v2LayerCount').textContent = String(layers.length)
+  if (!layers.some(l => l && l.id === selectedLayerId)) {
+    selectedLayerId = layers.length > 0 ? layers[layers.length - 1].id : null
+  }
+
+  // Display top-to-bottom (higher index = rendered on top), matching visual layer stacks
+  for (let i = layers.length - 1; i >= 0; i--) {
+    const layer = layers[i]
+    const row = document.createElement('div')
+    row.className = 'layer-row' +
+      (layer.id === selectedLayerId ? ' active' : '') +
+      (!layer.visible ? ' is-hidden' : '')
+    row.dataset.layerId = layer.id
+    row.dataset.layerIndex = String(i)
+
+    const top = document.createElement('div')
+    top.className = 'layer-row-top'
+    top.onclick = () => {
+      selectedLayerId = layer.id
+      renderMapWorkbench()
+    }
+
+    const nameEl = document.createElement('span')
+    nameEl.className = 'layer-name'
+    nameEl.textContent = layer.name
+
+    const nonEmptyCount = Array.isArray(layer.cells) ? layer.cells.filter(c => c !== null && c !== undefined).length : 0
+    const metaEl = document.createElement('span')
+    metaEl.className = 'layer-meta'
+    metaEl.textContent = `#${i} · ${nonEmptyCount} 块`
+
+    top.append(nameEl, metaEl)
+
+    const btns = document.createElement('div')
+    btns.className = 'layer-row-btns'
+
+    const visBtn = document.createElement('button')
+    visBtn.type = 'button'
+    visBtn.dataset.action = 'toggle-visible'
+    visBtn.setAttribute('aria-pressed', String(Boolean(layer.visible)))
+    visBtn.className = layer.visible ? 'is-on' : ''
+    visBtn.textContent = layer.visible ? '可见' : '隐藏'
+    visBtn.onclick = () => {
+      if (player !== null || switching) return
+      const before = structuredClone(currentDoc())
+      const res = setLayerVisibility(before, activeMap.id, layer.id, !layer.visible)
+      if (!res.ok) { say(res.reason); return }
+      record(before, res.doc)
+      render()
+      hint(`图层「${layer.name}」已设为${res.layer.visible ? '可见' : '隐藏'}（图块数据已保留）`)
+    }
+
+    const lockBtn = document.createElement('button')
+    lockBtn.type = 'button'
+    lockBtn.dataset.action = 'toggle-lock'
+    lockBtn.setAttribute('aria-pressed', String(Boolean(layer.locked)))
+    lockBtn.className = layer.locked ? 'is-on' : ''
+    lockBtn.textContent = layer.locked ? '已锁' : '未锁'
+    lockBtn.onclick = () => {
+      if (player !== null || switching) return
+      const before = structuredClone(currentDoc())
+      const res = setLayerLocked(before, activeMap.id, layer.id, !layer.locked)
+      if (!res.ok) { say(res.reason); return }
+      record(before, res.doc)
+      render()
+      hint(`图层「${layer.name}」已${res.layer.locked ? '锁定' : '解锁'}`)
+    }
+
+    const upBtn = document.createElement('button')
+    upBtn.type = 'button'
+    upBtn.dataset.action = 'move-up'
+    upBtn.textContent = '上移'
+    upBtn.disabled = i >= layers.length - 1
+    upBtn.onclick = () => {
+      if (player !== null || switching) return
+      const before = structuredClone(currentDoc())
+      const res = moveLayerRelative(before, activeMap.id, layer.id, +1)
+      if (!res.ok || !res.moved) return
+      record(before, res.doc)
+      render()
+      hint(`图层「${layer.name}」已上移一层`)
+    }
+
+    const downBtn = document.createElement('button')
+    downBtn.type = 'button'
+    downBtn.dataset.action = 'move-down'
+    downBtn.textContent = '下移'
+    downBtn.disabled = i <= 0
+    downBtn.onclick = () => {
+      if (player !== null || switching) return
+      const before = structuredClone(currentDoc())
+      const res = moveLayerRelative(before, activeMap.id, layer.id, -1)
+      if (!res.ok || !res.moved) return
+      record(before, res.doc)
+      render()
+      hint(`图层「${layer.name}」已下移一层`)
+    }
+
+    const renBtn = document.createElement('button')
+    renBtn.type = 'button'
+    renBtn.dataset.action = 'rename'
+    renBtn.textContent = '改名'
+    renBtn.onclick = () => openLayerRenameDialog(layer)
+
+    const delBtn = document.createElement('button')
+    delBtn.type = 'button'
+    delBtn.dataset.action = 'delete'
+    delBtn.textContent = '删'
+    delBtn.disabled = layers.length <= 1
+    delBtn.onclick = () => {
+      if (player !== null || switching) return
+      const before = structuredClone(currentDoc())
+      const res = deleteLayerFromMap(before, activeMap.id, layer.id)
+      if (!res.ok) { say(res.reason); return }
+      record(before, res.doc)
+      render()
+      hint(`已删除图层「${layer.name}」`)
+    }
+
+    btns.append(visBtn, lockBtn, upBtn, downBtn, renBtn, delBtn)
+    row.append(top, btns)
+    layerList.append(row)
+  }
+}
+
+function openMapCreateDialog() {
+  if (player !== null || switching || !isV2()) return
+  const count = (currentDoc()?.maps || []).length
+  if ($('v2MapCreateName')) $('v2MapCreateName').value = `地图 ${count + 1}`
+  if ($('v2MapCreateLayerName')) $('v2MapCreateLayerName').value = '地面'
+  if ($('v2MapCreateW')) $('v2MapCreateW').value = '20'
+  if ($('v2MapCreateH')) $('v2MapCreateH').value = '14'
+  if ($('v2MapCreateTileW')) $('v2MapCreateTileW').value = '16'
+  if ($('v2MapCreateTileH')) $('v2MapCreateTileH').value = '16'
+  if ($('v2MapCreateError')) { $('v2MapCreateError').hidden = true; $('v2MapCreateError').textContent = '' }
+  const dlg = $('v2MapCreateDialog')
+  if (dlg && !dlg.open) dlg.showModal()
+}
+
+function openMapRenameDialog() {
+  if (player !== null || switching || !isV2()) return
+  const activeMap = getActiveV2Map(currentDoc())
+  if (!activeMap) return
+  if ($('v2MapRenameInput')) $('v2MapRenameInput').value = activeMap.name
+  if ($('v2MapRenameError')) { $('v2MapRenameError').hidden = true; $('v2MapRenameError').textContent = '' }
+  const dlg = $('v2MapRenameDialog')
+  if (dlg && !dlg.open) dlg.showModal()
+}
+
+function openLayerRenameDialog(layer) {
+  if (player !== null || switching || !isV2() || !layer) return
+  renameLayerTargetId = layer.id
+  if ($('v2LayerRenameInput')) $('v2LayerRenameInput').value = layer.name
+  if ($('v2LayerRenameError')) { $('v2LayerRenameError').hidden = true; $('v2LayerRenameError').textContent = '' }
+  const dlg = $('v2LayerRenameDialog')
+  if (dlg && !dlg.open) dlg.showModal()
+}
+
+function parseIntField(str) {
+  const s = String(str ?? '').trim()
+  if (!/^-?\d+$/.test(s)) return null
+  const n = Number(s)
+  return Number.isSafeInteger(n) ? n : null
+}
+
+function updateResizeApplyButtonState() {
+  const applyBtn = $('mapResizeApplyBtn')
+  if (!applyBtn) return
+  const preview = resizeDialogState.lastPreview
+  if (!preview || !preview.ok) {
+    applyBtn.disabled = true
+    return
+  }
+  if (!preview.requiresObjectRelocation) {
+    applyBtn.disabled = false
+    return
+  }
+  // Every cropped object and affected incoming door MUST have valid in-bounds integer coordinates
+  for (const co of preview.croppedObjects) {
+    const entry = resizeDialogState.objectCoords.get(co.id)
+    const x = parseIntField(entry?.xStr)
+    const y = parseIntField(entry?.yStr)
+    if (x === null || y === null || x < 0 || x >= preview.newWidth || y < 0 || y >= preview.newHeight) {
+      applyBtn.disabled = true
+      return
+    }
+  }
+  for (const cd of preview.affectedIncomingDoors) {
+    const key = `${cd.sourceMapId}:${cd.doorId}`
+    const entry = resizeDialogState.incomingDoorCoords.get(key)
+    const x = parseIntField(entry?.xStr)
+    const y = parseIntField(entry?.yStr)
+    if (x === null || y === null || x < 0 || x >= preview.newWidth || y < 0 || y >= preview.newHeight) {
+      applyBtn.disabled = true
+      return
+    }
+  }
+  applyBtn.disabled = false
+}
+
+function refreshResizeDialogPreview(resetRelocations = true) {
+  const previewEl = $('mapResizePreview')
+  const relocBox = $('mapResizeRelocateBox')
+  const relocList = $('mapResizeRelocateList')
+  if (!previewEl || !relocBox || !relocList) return
+
+  const doc = currentDoc()
+  const mapId = resizeDialogState.mapId
+  const w = parseIntField($('mapResizeW')?.value)
+  const h = parseIntField($('mapResizeH')?.value)
+  const anchor = $('mapResizeAnchor')?.value || 'top-left'
+
+  const preview = previewMapResize(doc, mapId, { width: w, height: h, anchor })
+  resizeDialogState.lastPreview = preview
+  previewEl.className = 'ref-summary'
+
+  if (!preview.ok) {
+    previewEl.classList.add('is-error')
+    previewEl.textContent = `无法调整尺寸：${preview.reason}`
+    relocBox.hidden = true
+    relocList.replaceChildren()
+    updateResizeApplyButtonState()
+    return
+  }
+
+  const lines = [
+    `尺寸变化：${preview.oldWidth} × ${preview.oldHeight} → ${preview.newWidth} × ${preview.newHeight}（偏移 dx=${preview.dx}, dy=${preview.dy}）`
+  ]
+  if (preview.unchanged) {
+    lines.push('尺寸未发生变化，不会裁剪任何内容。')
+  } else if (!preview.hasCropImpact) {
+    lines.push('无裁剪影响：所有瓦片、碰撞与对象将按指定锚点逐行搬运保留。')
+  } else {
+    const layerSummary = preview.croppedByLayer
+      .filter(l => l.croppedTileCount > 0)
+      .map(l => `${l.layerName} -${l.croppedTileCount} 块`)
+      .join('，')
+    lines.push(
+      `裁剪影响：瓦片 ${preview.croppedTileCount} 块${layerSummary ? `（${layerSummary}）` : ''}，碰撞 ${preview.croppedCollisionCount} 格，` +
+      `越界对象 ${preview.croppedObjects.length} 个，越界入站门 ${preview.affectedIncomingDoors.length} 扇。`
+    )
+    if (preview.requiresObjectRelocation) {
+      previewEl.classList.add('is-warn')
+      lines.push('注意：存在将被裁掉的对象或入站门，请先填写合法重定位坐标（或点击「全部吸附到边界内」），否则仅可取消。')
+    } else {
+      previewEl.classList.add('is-warn')
+    }
+  }
+  previewEl.textContent = lines.join('\n')
+
+  if (resetRelocations) {
+    resizeDialogState.objectCoords.clear()
+    resizeDialogState.incomingDoorCoords.clear()
+  }
+
+  relocList.replaceChildren()
+  if (!preview.requiresObjectRelocation) {
+    relocBox.hidden = true
+    updateResizeApplyButtonState()
+    return
+  }
+
+  relocBox.hidden = false
+
+  for (const co of preview.croppedObjects) {
+    if (!resizeDialogState.objectCoords.has(co.id)) {
+      resizeDialogState.objectCoords.set(co.id, { xStr: '', yStr: '' })
+    }
+    const cur = resizeDialogState.objectCoords.get(co.id)
+    const row = document.createElement('div')
+    row.className = 'resize-relocate-row'
+    row.dataset.relocateKind = 'object'
+    row.dataset.objectId = co.id
+
+    const lbl = document.createElement('span')
+    lbl.className = 'resize-relocate-label'
+    lbl.textContent = `对象 ${co.id} (${co.kind})：原 (${co.oldX},${co.oldY}) → 越界 (${co.shiftedX},${co.shiftedY})，建议 (${co.suggestedX},${co.suggestedY})`
+
+    const xLabel = document.createElement('label')
+    xLabel.className = 'px-inline'
+    xLabel.textContent = '新 X '
+    const xInput = document.createElement('input')
+    xInput.type = 'number'
+    xInput.min = '0'
+    xInput.max = String(preview.newWidth - 1)
+    xInput.step = '1'
+    xInput.placeholder = String(co.suggestedX)
+    xInput.value = cur.xStr
+    xInput.dataset.coord = 'x'
+    xInput.oninput = () => {
+      cur.xStr = xInput.value
+      updateResizeApplyButtonState()
+    }
+    xLabel.append(xInput)
+
+    const yLabel = document.createElement('label')
+    yLabel.className = 'px-inline'
+    yLabel.textContent = '新 Y '
+    const yInput = document.createElement('input')
+    yInput.type = 'number'
+    yInput.min = '0'
+    yInput.max = String(preview.newHeight - 1)
+    yInput.step = '1'
+    yInput.placeholder = String(co.suggestedY)
+    yInput.value = cur.yStr
+    yInput.dataset.coord = 'y'
+    yInput.oninput = () => {
+      cur.yStr = yInput.value
+      updateResizeApplyButtonState()
+    }
+    yLabel.append(yInput)
+
+    row.append(lbl, xLabel, yLabel)
+    relocList.append(row)
+  }
+
+  for (const cd of preview.affectedIncomingDoors) {
+    const key = `${cd.sourceMapId}:${cd.doorId}`
+    if (!resizeDialogState.incomingDoorCoords.has(key)) {
+      resizeDialogState.incomingDoorCoords.set(key, { xStr: '', yStr: '' })
+    }
+    const cur = resizeDialogState.incomingDoorCoords.get(key)
+    const row = document.createElement('div')
+    row.className = 'resize-relocate-row'
+    row.dataset.relocateKind = 'door'
+    row.dataset.doorKey = key
+
+    const lbl = document.createElement('span')
+    lbl.className = 'resize-relocate-label'
+    lbl.textContent = `入站门 ${cd.doorId}（来自「${cd.sourceMapName}」）：原落点 (${cd.oldTargetX},${cd.oldTargetY}) → 越界，建议 (${cd.suggestedTargetX},${cd.suggestedTargetY})`
+
+    const xLabel = document.createElement('label')
+    xLabel.className = 'px-inline'
+    xLabel.textContent = '落点 X '
+    const xInput = document.createElement('input')
+    xInput.type = 'number'
+    xInput.min = '0'
+    xInput.max = String(preview.newWidth - 1)
+    xInput.step = '1'
+    xInput.placeholder = String(cd.suggestedTargetX)
+    xInput.value = cur.xStr
+    xInput.dataset.coord = 'x'
+    xInput.oninput = () => {
+      cur.xStr = xInput.value
+      updateResizeApplyButtonState()
+    }
+    xLabel.append(xInput)
+
+    const yLabel = document.createElement('label')
+    yLabel.className = 'px-inline'
+    yLabel.textContent = '落点 Y '
+    const yInput = document.createElement('input')
+    yInput.type = 'number'
+    yInput.min = '0'
+    yInput.max = String(preview.newHeight - 1)
+    yInput.step = '1'
+    yInput.placeholder = String(cd.suggestedTargetY)
+    yInput.value = cur.yStr
+    yInput.dataset.coord = 'y'
+    yInput.oninput = () => {
+      cur.yStr = yInput.value
+      updateResizeApplyButtonState()
+    }
+    yLabel.append(yInput)
+
+    row.append(lbl, xLabel, yLabel)
+    relocList.append(row)
+  }
+
+  updateResizeApplyButtonState()
+}
+
+function openMapResizeDialog() {
+  if (player !== null || switching || !isV2()) return
+  const activeMap = getActiveV2Map(currentDoc())
+  if (!activeMap) return
+  resizeDialogState = {
+    mapId: activeMap.id,
+    lastPreview: null,
+    objectCoords: new Map(),
+    incomingDoorCoords: new Map()
+  }
+  if ($('mapResizeInfo')) {
+    $('mapResizeInfo').textContent = `当前地图：「${activeMap.name}」(${activeMap.id}) · 当前尺寸 ${activeMap.width} × ${activeMap.height}`
+  }
+  if ($('mapResizeW')) $('mapResizeW').value = String(activeMap.width)
+  if ($('mapResizeH')) $('mapResizeH').value = String(activeMap.height)
+  if ($('mapResizeAnchor')) $('mapResizeAnchor').value = 'top-left'
+  refreshResizeDialogPreview(true)
+  const dlg = $('v2MapResizeDialog')
+  if (dlg && !dlg.open) dlg.showModal()
+}
+
+if ($('v2MapSelect')) {
+  $('v2MapSelect').onchange = () => {
+    if (player !== null || switching || !isV2()) return
+    selectedMapId = $('v2MapSelect').value || null
+    selectedLayerId = null
+    renderMapWorkbench()
+    draw()
+    const m = getActiveV2Map(currentDoc())
+    if (m) hint(`已切换至地图「${m.name}」（${m.width} × ${m.height}）`)
+  }
+}
+if ($('v2MapNewBtn')) $('v2MapNewBtn').onclick = openMapCreateDialog
+if ($('v2MapDupBtn')) {
+  $('v2MapDupBtn').onclick = () => {
+    if (player !== null || switching || !isV2()) return
+    const activeMap = getActiveV2Map(currentDoc())
+    if (!activeMap) return
+    const before = structuredClone(currentDoc())
+    const res = duplicateMapInDoc(before, activeMap.id)
+    if (!res.ok) { say(res.reason); return }
+    selectedMapId = res.map.id
+    selectedLayerId = res.map.layers[res.map.layers.length - 1]?.id ?? null
+    record(before, res.doc)
+    render()
+    hint(`已复制地图为「${res.map.name}」（新 ID：${res.map.id}，与原图独立）`)
+  }
+}
+if ($('v2MapRenameBtn')) $('v2MapRenameBtn').onclick = openMapRenameDialog
+if ($('v2MapResizeBtn')) $('v2MapResizeBtn').onclick = openMapResizeDialog
+if ($('v2MapDeleteBtn')) {
+  $('v2MapDeleteBtn').onclick = () => {
+    if (player !== null || switching || !isV2()) return
+    const activeMap = getActiveV2Map(currentDoc())
+    if (!activeMap) return
+    const before = structuredClone(currentDoc())
+    const res = deleteMapInDoc(before, activeMap.id)
+    if (!res.ok) { say(res.reason); return }
+    selectedMapId = res.doc.maps[0]?.id ?? null
+    selectedLayerId = null
+    record(before, res.doc)
+    render()
+    hint(`已删除地图「${activeMap.name}」`)
+  }
+}
+if ($('v2LayerAddBtn')) {
+  $('v2LayerAddBtn').onclick = () => {
+    if (player !== null || switching || !isV2()) return
+    const activeMap = getActiveV2Map(currentDoc())
+    if (!activeMap) return
+    const before = structuredClone(currentDoc())
+    const res = addLayerToMap(before, activeMap.id)
+    if (!res.ok) { say(res.reason); return }
+    selectedLayerId = res.layer.id
+    record(before, res.doc)
+    render()
+    hint(`已新增图层「${res.layer.name}」`)
+  }
+}
+
+if ($('v2MapCreateOkBtn')) {
+  $('v2MapCreateOkBtn').onclick = () => {
+    if (player !== null || switching || !isV2()) return
+    const before = structuredClone(currentDoc())
+    const res = createMapInDoc(before, {
+      name: $('v2MapCreateName')?.value,
+      layerName: $('v2MapCreateLayerName')?.value,
+      width: parseIntField($('v2MapCreateW')?.value),
+      height: parseIntField($('v2MapCreateH')?.value),
+      tileWidth: parseIntField($('v2MapCreateTileW')?.value),
+      tileHeight: parseIntField($('v2MapCreateTileH')?.value)
+    })
+    if (!res.ok) {
+      if ($('v2MapCreateError')) {
+        $('v2MapCreateError').hidden = false
+        $('v2MapCreateError').textContent = res.reason
+      }
+      return
+    }
+    selectedMapId = res.map.id
+    selectedLayerId = res.map.layers[0]?.id ?? null
+    record(before, res.doc)
+    closeAllMapDialogs()
+    render()
+    hint(`已新建地图「${res.map.name}」（${res.map.width} × ${res.map.height}）`)
+  }
+}
+if ($('v2MapCreateCancelBtn')) $('v2MapCreateCancelBtn').onclick = closeAllMapDialogs
+
+if ($('v2MapRenameOkBtn')) {
+  $('v2MapRenameOkBtn').onclick = () => {
+    if (player !== null || switching || !isV2()) return
+    const activeMap = getActiveV2Map(currentDoc())
+    if (!activeMap) return
+    const before = structuredClone(currentDoc())
+    const res = renameMapInDoc(before, activeMap.id, $('v2MapRenameInput')?.value)
+    if (!res.ok) {
+      if ($('v2MapRenameError')) {
+        $('v2MapRenameError').hidden = false
+        $('v2MapRenameError').textContent = res.reason
+      }
+      return
+    }
+    record(before, res.doc)
+    closeAllMapDialogs()
+    render()
+    hint(`已将地图重命名为「${res.map.name}」（ID ${res.map.id} 保持不变）`)
+  }
+}
+if ($('v2MapRenameCancelBtn')) $('v2MapRenameCancelBtn').onclick = closeAllMapDialogs
+
+if ($('v2LayerRenameOkBtn')) {
+  $('v2LayerRenameOkBtn').onclick = () => {
+    if (player !== null || switching || !isV2() || !renameLayerTargetId) return
+    const activeMap = getActiveV2Map(currentDoc())
+    if (!activeMap) return
+    const before = structuredClone(currentDoc())
+    const res = renameLayerInMap(before, activeMap.id, renameLayerTargetId, $('v2LayerRenameInput')?.value)
+    if (!res.ok) {
+      if ($('v2LayerRenameError')) {
+        $('v2LayerRenameError').hidden = false
+        $('v2LayerRenameError').textContent = res.reason
+      }
+      return
+    }
+    record(before, res.doc)
+    closeAllMapDialogs()
+    render()
+    hint(`已将图层重命名为「${res.layer.name}」`)
+  }
+}
+if ($('v2LayerRenameCancelBtn')) $('v2LayerRenameCancelBtn').onclick = closeAllMapDialogs
+
+if ($('mapResizeW')) $('mapResizeW').oninput = () => refreshResizeDialogPreview(true)
+if ($('mapResizeH')) $('mapResizeH').oninput = () => refreshResizeDialogPreview(true)
+if ($('mapResizeAnchor')) $('mapResizeAnchor').onchange = () => refreshResizeDialogPreview(true)
+if ($('mapResizeAutoClampBtn')) {
+  $('mapResizeAutoClampBtn').onclick = () => {
+    const preview = resizeDialogState.lastPreview
+    if (!preview || !preview.ok) return
+    for (const co of preview.croppedObjects) {
+      resizeDialogState.objectCoords.set(co.id, {
+        xStr: String(co.suggestedX),
+        yStr: String(co.suggestedY)
+      })
+    }
+    for (const cd of preview.affectedIncomingDoors) {
+      resizeDialogState.incomingDoorCoords.set(`${cd.sourceMapId}:${cd.doorId}`, {
+        xStr: String(cd.suggestedTargetX),
+        yStr: String(cd.suggestedTargetY)
+      })
+    }
+    refreshResizeDialogPreview(false)
+  }
+}
+if ($('mapResizeApplyBtn')) {
+  $('mapResizeApplyBtn').onclick = () => {
+    if (player !== null || switching || !isV2()) return
+    const preview = resizeDialogState.lastPreview
+    if (!preview || !preview.ok) return
+
+    const objectRelocations = {}
+    for (const co of preview.croppedObjects) {
+      const entry = resizeDialogState.objectCoords.get(co.id)
+      const x = parseIntField(entry?.xStr)
+      const y = parseIntField(entry?.yStr)
+      if (x !== null && y !== null) objectRelocations[co.id] = { x, y }
+    }
+    const incomingDoorRelocations = {}
+    for (const cd of preview.affectedIncomingDoors) {
+      const key = `${cd.sourceMapId}:${cd.doorId}`
+      const entry = resizeDialogState.incomingDoorCoords.get(key)
+      const x = parseIntField(entry?.xStr)
+      const y = parseIntField(entry?.yStr)
+      if (x !== null && y !== null) incomingDoorRelocations[key] = { x, y }
+    }
+
+    const before = structuredClone(currentDoc())
+    const res = applyMapResize(before, resizeDialogState.mapId, {
+      width: preview.newWidth,
+      height: preview.newHeight,
+      anchor: preview.anchor,
+      objectRelocations,
+      incomingDoorRelocations
+    })
+    if (!res.ok) {
+      if ($('mapResizePreview')) {
+        $('mapResizePreview').className = 'ref-summary is-error'
+        $('mapResizePreview').textContent = res.reason
+      }
+      return
+    }
+    record(before, res.doc)
+    closeAllMapDialogs()
+    render()
+    hint(
+      `已将地图「${res.map.name}」尺寸调整为 ${res.map.width} × ${res.map.height}` +
+      (res.relocatedObjectCount > 0 ? `（重定位 ${res.relocatedObjectCount} 个对象）` : '')
+    )
+  }
+}
+if ($('mapResizeCancelBtn')) $('mapResizeCancelBtn').onclick = closeAllMapDialogs
+for (const id of ['v2MapCreateDialog', 'v2MapRenameDialog', 'v2LayerRenameDialog', 'v2MapResizeDialog']) {
+  if ($(id)) {
+    $(id).oncancel = e => {
+      e.preventDefault()
+      closeAllMapDialogs()
+    }
+  }
+}
+
+if ($('vpZoomIn')) {
+  $('vpZoomIn').onclick = () => {
+    if (!isV2() || player !== null || switching) return
+    const { cssWidth, cssHeight } = getV2CanvasCssSize()
+    v2Viewport = zoomViewportAt(v2Viewport, stepZoom(v2Viewport.zoom, +1), cssWidth / 2, cssHeight / 2)
+    draw()
+  }
+}
+if ($('vpZoomOut')) {
+  $('vpZoomOut').onclick = () => {
+    if (!isV2() || player !== null || switching) return
+    const { cssWidth, cssHeight } = getV2CanvasCssSize()
+    v2Viewport = zoomViewportAt(v2Viewport, stepZoom(v2Viewport.zoom, -1), cssWidth / 2, cssHeight / 2)
+    draw()
+  }
+}
+if ($('vpZoomSelect')) {
+  $('vpZoomSelect').onchange = () => {
+    if (!isV2() || player !== null || switching) return
+    const nextZoom = Number($('vpZoomSelect').value)
+    if (!Number.isFinite(nextZoom) || nextZoom <= 0) return
+    const { cssWidth, cssHeight } = getV2CanvasCssSize()
+    v2Viewport = zoomViewportAt(v2Viewport, nextZoom, cssWidth / 2, cssHeight / 2)
+    draw()
+  }
+}
+if ($('vpFit')) {
+  $('vpFit').onclick = () => {
+    if (!isV2() || player !== null || switching) return
+    const activeMap = getActiveV2Map(currentDoc())
+    if (!activeMap) return
+    const { cssWidth, cssHeight } = getV2CanvasCssSize()
+    v2Viewport = fitViewportToMap(activeMap, cssWidth, cssHeight, { showGrid: $('grid').checked })
+    draw()
+  }
+}
+window.addEventListener('keyup', e => {
+  if (e.code === 'Space') {
+    v2SpaceDown = false
+    map.classList.remove('is-pan-ready')
+  }
+})
+window.addEventListener('blur', () => {
+  v2SpaceDown = false
+  endV2PanDrag()
+  map.classList.remove('is-pan-ready')
+})
+window.addEventListener('resize', () => {
+  if (isV2()) draw()
+})
 
 render()
 runProjectTransition('初始化工程', async () => {

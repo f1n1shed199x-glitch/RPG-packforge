@@ -101,6 +101,9 @@ export function serve(root, port = 0, options = {}) {
     '/src/pixel/remix.js': 'src/pixel/remix.js',
     '/src/pixel/frames.js': 'src/pixel/frames.js',
     '/src/export/assets.js': 'src/export/assets.js',
+    '/src/map/document.js': 'src/map/document.js',
+    '/src/map/viewport.js': 'src/map/viewport.js',
+    '/src/map/render.js': 'src/map/render.js',
     '/src/ui/session.js': 'src/ui/session.js',
     '/src/ui/projects.js': 'src/ui/projects.js'
   }
