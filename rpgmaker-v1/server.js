@@ -16,6 +16,8 @@ import {
   DEFAULT_MAX_BACKUP_ZIP_BYTES
 } from './src/storage/backup.js'
 
+import { MAX_PROJECT_JSON_BYTES } from './src/core/schema.js'
+
 const base = path.dirname(fileURLToPath(import.meta.url))
 const MAX_JSON_BYTES = 4_000_000
 const OBJECT_ROUTE_RE = /^\/projects\/([^/]+)\/objects\/([^/]+)$/
@@ -101,9 +103,43 @@ export function serve(root, port = 0, options = {}) {
     '/src/pixel/remix.js': 'src/pixel/remix.js',
     '/src/pixel/frames.js': 'src/pixel/frames.js',
     '/src/export/assets.js': 'src/export/assets.js',
+    '/src/export/maps.js': 'src/export/maps.js',
     '/src/map/document.js': 'src/map/document.js',
     '/src/map/viewport.js': 'src/map/viewport.js',
     '/src/map/render.js': 'src/map/render.js',
+    '/src/map/commands.js': 'src/map/commands.js',
+    '/src/map/brush.js': 'src/map/brush.js',
+    '/src/map/tools.js': 'src/map/tools.js',
+    '/src/map/stamps.js': 'src/map/stamps.js',
+    '/src/map/collision.js': 'src/map/collision.js',
+    '/src/map/entities.js': 'src/map/entities.js',
+    '/src/map/scene.js': 'src/map/scene.js',
+    '/src/map/baselines.js': 'src/map/baselines.js',
+    '/src/map/baseline-panel.js': 'src/map/baseline-panel.js',
+    '/src/io/tiled-read.js': 'src/io/tiled-read.js',
+    '/src/io/tiled-write.js': 'src/io/tiled-write.js',
+    '/src/io/tiled-panel.js': 'src/io/tiled-panel.js',
+    '/src/io/xnb/scan.js': 'src/io/xnb/scan.js',
+    '/src/io/xnb/panel.js': 'src/io/xnb/panel.js',
+    '/src/io/xnb/worker.js': 'src/io/xnb/worker.js',
+    '/src/io/xnb/texture.js': 'src/io/xnb/texture.js',
+    '/src/io/xnb/map.js': 'src/io/xnb/map.js',
+    '/src/io/xnb/resolve.js': 'src/io/xnb/resolve.js',
+    '/src/io/xnb/bindings.js': 'src/io/xnb/bindings.js',
+    '/src/io/xnb/batch.js': 'src/io/xnb/batch.js',
+    '/src/io/xnb/batch-panel.js': 'src/io/xnb/batch-panel.js',
+    '/src/text/panel.js': 'src/text/panel.js',
+    '/src/text/source.js': 'src/text/source.js',
+    '/src/text/segments.js': 'src/text/segments.js',
+    '/src/text/offline.js': 'src/text/offline.js',
+    '/src/text/candidates.js': 'src/text/candidates.js',
+    '/src/text/registry.js': 'src/text/registry.js',
+    '/src/text/registry-panel.js': 'src/text/registry-panel.js',
+    '/src/characters/card.js': 'src/characters/card.js',
+    '/src/characters/panel.js': 'src/characters/panel.js',
+    '/src/characters/evidence.js': 'src/characters/evidence.js',
+    '/src/characters/schedule.js': 'src/characters/schedule.js',
+    '/src/characters/schedule-panel.js': 'src/characters/schedule-panel.js',
     '/src/ui/session.js': 'src/ui/session.js',
     '/src/ui/projects.js': 'src/ui/projects.js'
   }
@@ -307,7 +343,7 @@ export function serve(root, port = 0, options = {}) {
         return reply({ code: 'BAD_REQUEST', message: '请求类型错误', issues: [] }, 400)
       }
 
-      const bodyBuf = await readBodyBuffer(req, MAX_JSON_BYTES)
+      const bodyBuf = await readBodyBuffer(req, MAX_PROJECT_JSON_BYTES)
       let payload
       try {
         payload = JSON.parse(bodyBuf.toString('utf8'))
@@ -316,6 +352,12 @@ export function serve(root, port = 0, options = {}) {
       }
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
         return reply({ code: 'INVALID_PAYLOAD', message: '请求体必须是 JSON 对象', issues: [] }, 400)
+      }
+
+      if (bodyBuf.length > MAX_JSON_BYTES && payload.data?.format !== 2) {
+        throw new StorageError(413, 'PAYLOAD_TOO_LARGE', '内容过大', [
+          { path: 'body', reason: 'payload_too_large' }
+        ])
       }
 
       if (Object.hasOwn(payload, 'read') && payload.read !== undefined && payload.read !== false) {

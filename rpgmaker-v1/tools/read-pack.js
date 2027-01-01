@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { inflateSync } from 'node:zlib'
+import { inflateSync, deflateSync } from 'node:zlib'
 import { fileURLToPath } from 'node:url'
 import JSZip from 'jszip'
 
@@ -410,7 +410,109 @@ function analyzeFramePixels(rgba, imgW, frame) {
  * Verifies a `packforge-resource/2` ZIP buffer or file path strictly per public spec.
  * If `options.outDir` is supplied, extracts verified files ONLY after every check passes.
  */
+function verifyMap(data, file, framesByAsset, mapBounds, characterIds) {
+  const { width, height, tileWidth, tileHeight, layers, objects, collision } = data
+  const length = width * height
+  const fail = (reason, at = file) => { throw new PackReadError('INVALID_MAP', reason, at) }
+  if (width > 4096 || height > 4096 || length > 1_000_000 ||
+      ![tileWidth, tileHeight].every(n => Number.isInteger(n) && n > 0 && n <= 1024)) fail('地图尺寸超限')
+  if (!Array.isArray(collision) || collision.length !== length || collision.some(v => v !== 0 && v !== 1)) {
+    fail('碰撞数组必须逐格解析为 0 或 1')
+  }
+  if (!Array.isArray(layers) || !layers.length || !Array.isArray(objects)) fail('缺少图层或场景对象数组')
+  const seen = new Set()
+  for (const layer of layers) {
+    if (!layer?.id || seen.has(layer.id) || typeof layer.visible !== 'boolean' ||
+        !Array.isArray(layer.cells) || layer.cells.length !== length) fail('图层无效或格数不符')
+    seen.add(layer.id)
+    for (const [i, cell] of layer.cells.entries()) {
+      if (cell === null) continue
+      const at = file + '#' + layer.id + '[' + i + ']'
+      if (!cell || !framesByAsset.get(cell.assetId)?.has(cell.frameId)) fail('瓦片引用缺失', at)
+      if (![cell.h, cell.v, cell.d].every(v => typeof v === 'boolean')) fail('瓦片变换无效', at)
+    }
+  }
+  seen.clear()
+  for (const obj of objects) {
+    if (!obj?.id || seen.has(obj.id) || !Number.isInteger(obj.x) || !Number.isInteger(obj.y) ||
+        obj.x < 0 || obj.y < 0 || obj.x >= width || obj.y >= height) fail('对象重复或越界')
+    seen.add(obj.id)
+    if (obj.kind === 'hotspot' && (![obj.width, obj.height].every(n => Number.isInteger(n) && n > 0) ||
+        obj.x + obj.width > width || obj.y + obj.height > height)) fail('热点范围越界', file + '#' + obj.id)
+    if (obj.characterId && !characterIds.has(obj.characterId)) fail('人物引用缺失', file + '#' + obj.id)
+    if (obj.spriteAssetId && (!framesByAsset.has(obj.spriteAssetId) ||
+        (obj.spriteFrameId && !framesByAsset.get(obj.spriteAssetId).has(obj.spriteFrameId)))) {
+      fail('精灵引用缺失', file + '#' + obj.id)
+    }
+    if (obj.kind === 'door') {
+      const target = mapBounds.get(obj.targetMapId)
+      if (!target) throw new PackReadError('DANGLING_REF', '目标地图不存在', file + '#' + obj.id)
+      if (!Number.isInteger(obj.targetX) || !Number.isInteger(obj.targetY) || obj.targetX < 0 ||
+          obj.targetY < 0 || obj.targetX >= target.width || obj.targetY >= target.height) {
+        throw new PackReadError('DOOR_OUT_OF_BOUNDS', '门落点越界', file + '#' + obj.id)
+      }
+    }
+  }
+}
+
+// Inverse sampling: undo the two axis flips, then transpose the normalized coordinates.
+function renderMapPixels(map, atlases, file) {
+  const width = map.width * map.tileWidth, height = map.height * map.tileHeight
+  if (width * height > 16_000_000) throw new PackReadError('MAP_TOO_LARGE', '地图渲染超过 1600 万像素', file)
+  const rgba = Buffer.alloc(width * height * 4)
+  const layers = map.layers.filter(l => l.visible)
+  const ordered = [...layers.filter(l => !l.occludes), ...layers.filter(l => l.occludes)]
+  for (const layer of ordered) {
+    for (const [index, cell] of layer.cells.entries()) {
+      if (!cell) continue
+      const atlas = atlases.get(cell.assetId)
+      const frame = atlas.frames.get(cell.frameId)
+      const x0 = index % map.width * map.tileWidth
+      const y0 = Math.floor(index / map.width) * map.tileHeight
+      for (let y = 0; y < map.tileHeight; y++) {
+        for (let x = 0; x < map.tileWidth; x++) {
+          const u = ((cell.h ? map.tileWidth - 1 - x : x) + 0.5) / map.tileWidth
+          const v = ((cell.v ? map.tileHeight - 1 - y : y) + 0.5) / map.tileHeight
+          const sx = frame.x + Math.floor((cell.d ? v : u) * frame.w)
+          const sy = frame.y + Math.floor((cell.d ? u : v) * frame.h)
+          const source = 4 * (sy * atlas.width + sx)
+          const dest = 4 * ((y0 + y) * width + x0 + x)
+          const alpha = atlas.rgba[source + 3]
+          if (!alpha) continue
+          const remaining = rgba[dest + 3] * (255 - alpha) / 255
+          for (let c = 0; c < 3; c++) {
+            rgba[dest + c] = Math.round((atlas.rgba[source + c] * alpha + rgba[dest + c] * remaining) / (alpha + remaining))
+          }
+          rgba[dest + 3] = Math.round(alpha + remaining)
+        }
+      }
+    }
+  }
+  return { width, height, rgba }
+}
+
+function encodePreview({ width, height, rgba }) {
+  function chunk(kind, bytes) {
+    const raw = Buffer.concat([Buffer.from(kind), bytes])
+    const out = Buffer.alloc(raw.length + 8)
+    out.writeUInt32BE(bytes.length)
+    raw.copy(out, 4)
+    out.writeUInt32BE(crc32(raw), out.length - 4)
+    return out
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width)
+  header.writeUInt32BE(height, 4)
+  header[8] = 8
+  header[9] = 6
+  const stride = width * 4
+  const rows = Buffer.alloc((stride + 1) * height)
+  for (let y = 0; y < height; y++) rgba.copy(rows, y * (stride + 1) + 1, y * stride, (y + 1) * stride)
+  return Buffer.concat([PNG_SIG, chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
+}
+
 export async function readAndVerifyPack(zipInput, options = {}) {
+  if (options.render && !options.outDir) throw new PackReadError('CLI_ARGS', '渲染需指定 --out 空目录')
   const maxZipBytes = options.maxZipBytes ?? DEFAULT_MAX_ZIP_BYTES
   const maxUncompressedBytes = options.maxUncompressedBytes ?? DEFAULT_MAX_UNCOMPRESSED_BYTES
   const maxEntryBytes = options.maxEntryBytes ?? DEFAULT_MAX_ENTRY_BYTES
@@ -532,6 +634,9 @@ export async function readAndVerifyPack(zipInput, options = {}) {
   // 4) Validate declared entries & inspect assets/PNGs/frames
   const counts = { assets: 0, maps: 0, characters: 0, events: 0 }
   const assetReports = []
+  const mapReports = []
+  const previews = new Map()
+  const atlases = new Map()
   const assetIdSet = new Set()
   const assetFramesByAsset = new Map()
   const characterIdSet = new Set()
@@ -666,6 +771,7 @@ export async function readAndVerifyPack(zipInput, options = {}) {
       }
 
       assetFramesByAsset.set(a.id, frameIdSet)
+      if (options.render) atlases.set(a.id, { ...decoded, frames: new Map(a.frames.map(f => [f.id, f])) })
       assetReports.push({
         id: a.id,
         name: a.name,
@@ -728,39 +834,27 @@ export async function readAndVerifyPack(zipInput, options = {}) {
       if (!mObj || !Number.isInteger(mObj.width) || !Number.isInteger(mObj.height) || mObj.width <= 0 || mObj.height <= 0) {
         throw new PackReadError('INVALID_MAP', `地图尺寸无效: ${mi.file}`, mi.file)
       }
+      if (mi.id !== mObj.id || loadedMaps.has(mi.id)) throw new PackReadError('INVALID_MAP_INDEX', '地图 ID 重复或与索引不符', mi.file)
       mapBoundsById.set(mi.id, { width: mObj.width, height: mObj.height })
       loadedMaps.set(mi.id, { file: mi.file, data: mObj })
     }
 
-    const visited = new Set()
-    const walkMap = mapId => {
-      if (visited.has(mapId)) return
-      visited.add(mapId)
-      const entry = loadedMaps.get(mapId)
-      if (!entry) return
-      const objects = Array.isArray(entry.data.objects) ? entry.data.objects : []
-      for (const obj of objects) {
-        if (obj?.kind === 'door') {
-          const targetBounds = mapBoundsById.get(obj.targetMapId)
-          if (!targetBounds) {
-            throw new PackReadError('DANGLING_REF', `门指向不存在的地图: ${obj.targetMapId}`, `${entry.file}#${obj.id}`)
-          }
-          if (
-            !Number.isInteger(obj.targetX) || !Number.isInteger(obj.targetY) ||
-            obj.targetX < 0 || obj.targetX >= targetBounds.width ||
-            obj.targetY < 0 || obj.targetY >= targetBounds.height
-          ) {
-            throw new PackReadError(
-              'DOOR_OUT_OF_BOUNDS',
-              `门目标坐标越界 (${obj.targetX},${obj.targetY}): ${entry.file}`,
-              `${entry.file}#${obj.id}`
-            )
-          }
-          walkMap(obj.targetMapId)
-        }
+    for (const [id, { file, data }] of loadedMaps) {
+      verifyMap(data, file, assetFramesByAsset, mapBoundsById, characterIdSet)
+      const item = { id, file, width: data.width, height: data.height, layerCount: data.layers.length,
+        objectCount: data.objects.length, blockedCount: data.collision.filter(Boolean).length }
+      if (options.render) {
+        const pixels = renderMapPixels(data, atlases, file)
+        const output = 'rendered/' + mapReports.length + '.png'
+        if (fileBuffers.has(output)) throw new PackReadError('OUTPUT_CONFLICT', '渲染输出路径冲突', output)
+        previews.set(output, encodePreview(pixels))
+        item.renderedFile = output
+        item.pixelSha256 = sha256Hex(pixels.rgba)
       }
+      mapReports.push(item)
     }
-    for (const id of loadedMaps.keys()) walkMap(id)
+
+
   }
 
   // Optional events/index.json verification
@@ -793,7 +887,8 @@ export async function readAndVerifyPack(zipInput, options = {}) {
     fileCount: manifest.files.length,
     manifestFiles: manifest.files,
     counts,
-    assets: assetReports
+    assets: assetReports,
+    maps: mapReports
   }
 
   // 5) Extract files ONLY AFTER every check above succeeded
@@ -812,7 +907,7 @@ export async function readAndVerifyPack(zipInput, options = {}) {
       await fsp.mkdir(outRoot, { recursive: true })
     }
 
-    for (const [relPath, buf] of fileBuffers.entries()) {
+    for (const [relPath, buf] of [...fileBuffers, ...previews]) {
       const dest = assertWithinDir(outRoot, path.join(outRoot, relPath))
       await fsp.mkdir(path.dirname(dest), { recursive: true })
       await fsp.writeFile(dest, buf)
@@ -835,6 +930,7 @@ function parseCliArgs(argv) {
   let outDir = null
   let reportPath = null
   let jsonMode = false
+  let render = false
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
@@ -844,6 +940,8 @@ function parseCliArgs(argv) {
     } else if (arg === '--report') {
       reportPath = argv[++i]
       if (!reportPath) throw new PackReadError('CLI_ARGS', '--report 缺少输出路径参数', '--report')
+    } else if (arg === '--render') {
+      render = true
     } else if (arg === '--json') {
       jsonMode = true
     } else if (!arg.startsWith('-') && !zipPath) {
@@ -853,9 +951,9 @@ function parseCliArgs(argv) {
     }
   }
   if (!zipPath) {
-    throw new PackReadError('CLI_ARGS', '用法: node tools/read-pack.js <zip路径> [--out <空目录>] [--report <报告.json>] [--json]', '$')
+    throw new PackReadError('CLI_ARGS', '用法: node tools/read-pack.js <zip路径> [--out <空目录>] [--render] [--report <报告.json>] [--json]', '$')
   }
-  return { zipPath, outDir, reportPath, jsonMode }
+  return { zipPath, outDir, reportPath, jsonMode, render }
 }
 
 async function runCli() {
@@ -863,7 +961,8 @@ async function runCli() {
     const args = parseCliArgs(process.argv.slice(2))
     const report = await readAndVerifyPack(args.zipPath, {
       outDir: args.outDir,
-      reportPath: args.reportPath
+      reportPath: args.reportPath,
+      render: args.render
     })
     if (args.jsonMode) {
       process.stdout.write(JSON.stringify(report, null, 2) + '\n')

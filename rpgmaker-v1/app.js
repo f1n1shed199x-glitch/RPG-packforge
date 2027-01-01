@@ -132,6 +132,17 @@ import {
   renderMapViewport
 } from './src/map/render.js'
 
+import { createMapTools } from './src/map/tools.js'
+import { createScene } from './src/map/scene.js'
+import { createBaselinePanel } from './src/map/baseline-panel.js'
+import { createTiledPanel } from './src/io/tiled-panel.js'
+import { createScanPanel } from './src/io/xnb/panel.js'
+import { createSourcePanel } from './src/text/panel.js'
+import { createCardPanel } from './src/characters/panel.js'
+import { buildTiledPlan, createTiledZip } from './src/io/tiled-write.js'
+import { mapDependencies } from './src/export/maps.js'
+import { assertResolvedSheets } from './src/io/xnb/resolve.js'
+
 const $ = id => document.getElementById(id)
 const map = $('map')
 const ctx = map.getContext('2d')
@@ -144,6 +155,125 @@ let inFlightSavePromise = null
 let selectedAssetId = null
 let selectedMapId = null
 let selectedLayerId = null
+const mapTools = createMapTools({
+  canvas: map, draw, hint: message => hint(message),
+  getImage: asset => resolveV2AssetImage(session.state.projectId, asset),
+  context() {
+    const doc = currentDoc()
+    const active = getActiveV2Map(doc)
+    return { doc, map: active, layer: active?.layers.find(l => l.id === selectedLayerId), projectId: session.state.projectId }
+  },
+  commit(command) {
+    try {
+      if (session.recordMapCommand(command)) {
+        renderAssetLibrary()
+        markDirtyStatus()
+      } else draw()
+    } catch (error) {
+      hint(error.message)
+      draw()
+    }
+  }
+})
+const scene = createScene({
+  draw, hint: message => hint(message),
+  inspect: () => mapTools.inspect(),
+  context() {
+    const doc = currentDoc()
+    return { doc, map: getActiveV2Map(doc), brush: mapTools.brush }
+  },
+  update(next) {
+    record(currentDoc(), next)
+    render()
+  },
+  locate(mapId, point) {
+    mapTools.inspect()
+    if (selectedMapId !== mapId) {
+      selectedMapId = mapId
+      selectedLayerId = null
+      renderMapWorkbench()
+      draw()
+    }
+    const active = getActiveV2Map(currentDoc())
+    const { cssWidth, cssHeight } = getV2CanvasCssSize()
+    const { zoom } = v2Viewport
+    v2Viewport = {
+      ...v2Viewport,
+      panX: cssWidth / 2 - (point.x + 0.5) * active.tileWidth * zoom,
+      panY: cssHeight / 2 - (point.y + 0.5) * active.tileHeight * zoom
+    }
+    v2PickedTile = v2HoverTile = point
+    draw()
+  }
+})
+const baselines = createBaselinePanel({
+  session,
+  activeMap: () => getActiveV2Map(currentDoc()),
+  update(next) {
+    record(currentDoc(), next)
+    render()
+  }
+})
+const tiled = createTiledPanel({
+  session,
+  apply(next, mapId) {
+    selectedMapId = mapId
+    selectedLayerId = null
+    record(currentDoc(), next)
+    render()
+    hint('已导入 Tiled 地图和图集，请保存工程')
+  }
+})
+const cardPanel = createCardPanel({
+  session,
+  apply(next) {
+    record(currentDoc(), next)
+    render()
+  }
+})
+const sourcePanel = createSourcePanel({
+  session,
+  apply(next) {
+    record(currentDoc(), next)
+    render()
+  }
+})
+const scanner = createScanPanel({
+  session,
+  download,
+  applyBatch({ next, report }) {
+    record(currentDoc(), next)
+    const entry = report.entries.find(e => e.mapId && e.action !== '跳过')
+    if (entry) {
+      selectedMapId = entry.mapId
+      selectedLayerId = null
+    }
+    selectedAssetId = report.entries.find(e => e.assetId)?.assetId ?? selectedAssetId
+    render()
+    setLibReport('整批导入完成，请保存工程。转换报告见批量扫描窗口。')
+  },
+  edit(id) {
+    selectedAssetId = id
+    render()
+    openPixelEditorForSelectedAsset()
+  },
+  locate(id) {
+    selectedMapId = id
+    selectedLayerId = null
+    render()
+  },
+  applyBindings(next) {
+    record(currentDoc(), next)
+    render()
+    setLibReport('已更新地图草稿与图集绑定，请保存工程')
+  },
+  apply(next, assets) {
+    selectedAssetId = assets[0].id
+    record(currentDoc(), next)
+    render()
+    setLibReport('扫描导入 ' + assets.length + ' 项素材，请保存工程')
+  }
+})
 let libReportState = { text: '', hasError: false }
 let player = null
 let tool = { kind: 'tile', tile: 1 }
@@ -157,7 +287,7 @@ let v2HoverTile = null
 let v2PickedTile = null
 let v2SpaceDown = false
 let v2PanDrag = null
-const v2RenderCache = createMapRenderCache({ maxEntries: 64 })
+const v2RenderCache = createMapRenderCache({ maxEntries: 64, immutableLayers: true })
 const v2AssetImages = new Map()
 
 function getActiveExportHashes() {
@@ -256,6 +386,7 @@ function resolveV2AssetImage(projectId, asset) {
   v2AssetImages.set(key, entry)
   img.onload = () => {
     entry.status = 'loaded'
+    mapTools.refreshImages()
     if (session.state.projectId === projectId && isV2()) {
       draw()
     }
@@ -317,6 +448,7 @@ function computeLoadedAssetsToken(projectId, doc, activeMap) {
   if (!projectId || !doc || !activeMap) return 'none'
   const assetById = new Map((doc.assets || []).map(a => [a.id, a]))
   const hashes = new Set()
+  let ready = true
   for (const layer of activeMap.layers || []) {
     if (!layer || !layer.visible || !Array.isArray(layer.cells)) continue
     for (const cell of layer.cells) {
@@ -328,11 +460,13 @@ function computeLoadedAssetsToken(projectId, doc, activeMap) {
       if (entry && entry.status === 'loaded') {
         hashes.add(asset.currentHash.slice(0, 12))
       } else {
+        ready = false
         // Trigger image fetch early so PNG tiles decode promptly
         resolveV2AssetImage(projectId, asset)
       }
     }
   }
+  map.dataset.assetsReady = String(ready)
   return Array.from(hashes).sort().join(',') || 'fallback'
 }
 
@@ -351,6 +485,7 @@ function drawV2ReadOnlyPreview(doc) {
     ctx.fillText('v2 工程（暂无地图，可在右侧多地图管理新建地图）', 24, 42)
     v2HoverTile = null
     v2PickedTile = null
+    map.dataset.assetsReady = 'true'
     map.dataset.vpZoom = String(v2Viewport.zoom)
     map.dataset.vpPanX = String(v2Viewport.panX)
     map.dataset.vpPanY = String(v2Viewport.panY)
@@ -404,7 +539,31 @@ function drawV2ReadOnlyPreview(doc) {
         c.strokeRect(dx + 0.5, dy + 0.5, Math.max(1, dw - 1), Math.max(1, dh - 1))
       }
     },
+    actor: scene.actor,
+    collision: scene.collision,
     drawObject: (c, obj, ox, oy, tw, th) => {
+      if (obj.kind === 'player') {
+        c.save()
+        c.translate(ox + tw / 2, oy + th / 2)
+        c.rotate({ up: 0, right: Math.PI / 2, down: Math.PI, left: -Math.PI / 2 }[obj.facing])
+        c.fillStyle = '#ffffff'
+        c.strokeStyle = '#162331'
+        c.beginPath()
+        c.moveTo(0, -th * 0.4)
+        c.lineTo(tw * 0.35, th * 0.35)
+        c.lineTo(-tw * 0.35, th * 0.35)
+        c.closePath()
+        c.fill()
+        c.stroke()
+        c.restore()
+      } else if (obj.kind === 'anchor' || obj.kind === 'hotspot' || obj.kind === 'tiled') {
+        c.save()
+        c.strokeStyle = obj.kind === 'anchor' ? '#ffb6e0' : '#85e0be'
+        c.fillStyle = obj.kind === 'anchor' ? '#ffb6e066' : '#85e0be44'
+        c.fillRect(ox, oy, tw, th)
+        c.strokeRect(ox + 1, oy + 1, tw - 2, th - 2)
+        c.restore()
+      }
       if (obj.kind === 'spawn' || obj.kind === 'npc') {
         c.save()
         c.translate(ox, oy)
@@ -420,6 +579,7 @@ function drawV2ReadOnlyPreview(doc) {
         c.restore()
       }
     },
+    preview: mapTools.preview,
     hoverTile: v2HoverTile
   })
 
@@ -429,7 +589,11 @@ function drawV2ReadOnlyPreview(doc) {
   map.dataset.vpDpr = String(backing.dpr)
   map.dataset.hoverTile = v2HoverTile ? `${v2HoverTile.x},${v2HoverTile.y}` : ''
   map.dataset.pickedTile = v2PickedTile ? `${v2PickedTile.x},${v2PickedTile.y}` : ''
+  scene.showCell()
+  map.dataset.undoCount = String(session.state.past.length)
+  map.dataset.redoCount = String(session.state.future.length)
   map.dataset.drawnTiles = String(stats.drawnTiles)
+  map.dataset.cacheSize = String(v2RenderCache.size)
   map.dataset.cacheHits = String(stats.cacheHits)
   map.dataset.cacheMisses = String(stats.cacheMisses)
   map.dataset.cacheKeys = stats.cacheKeys.join('|')
@@ -471,6 +635,12 @@ function updateControls() {
     b.disabled = disableV1Tools
   }
 
+  $('cardOpen').hidden = !isV2()
+  $('cardOpen').disabled = inPlay || switching || !session.state.projectId || snap.saveInFlight || !currentDoc().characters?.length
+  $('sourceOpen').hidden = !isV2()
+  $('sourceOpen').disabled = inPlay || switching || !session.state.projectId || snap.saveInFlight
+  $('scanOpen').hidden = !isV2()
+  $('scanOpen').disabled = inPlay || switching || !session.state.projectId || snap.saveInFlight
   if ($('libImportBtn')) $('libImportBtn').disabled = inPlay || switching || !session.state.projectId
   if ($('libImportKind')) $('libImportKind').disabled = inPlay || switching
   if ($('libSearch')) $('libSearch').disabled = inPlay || switching
@@ -487,6 +657,8 @@ function updateControls() {
 
   const hasV2Map = isV2() && Boolean(getActiveV2Map(currentDoc()))
   if ($('v2MapSelect')) $('v2MapSelect').disabled = inPlay || switching || !hasV2Map
+  $('tiledOpen').disabled = inPlay || switching || !isV2() || snap.saveInFlight
+  $('mapExportMenu').hidden = !hasV2Map
   if ($('v2MapNewBtn')) $('v2MapNewBtn').disabled = inPlay || switching || !isV2()
   if ($('v2MapDupBtn')) $('v2MapDupBtn').disabled = inPlay || switching || !hasV2Map
   if ($('v2MapRenameBtn')) $('v2MapRenameBtn').disabled = inPlay || switching || !hasV2Map
@@ -527,6 +699,7 @@ function draw() {
     updateControls()
     return
   }
+  delete map.dataset.assetsReady
   map.classList.remove('v2-viewport-canvas', 'is-pan-ready', 'is-panning')
   if ($('v2ViewportBar')) $('v2ViewportBar').hidden = true
   if (map.width !== 640) map.width = 640
@@ -778,6 +951,7 @@ function renderAssetLibrary() {
 }
 
 function render() {
+  scene.stop()
   palette()
   renderAssetLibrary()
   renderMapWorkbench()
@@ -801,6 +975,7 @@ function record(before, after = null) {
 for (const k of ['name', 'actor', 'line']) {
   $(k).oninput = () => {
     if (player !== null || switching) return
+    if (isV2()) mapTools.cancel()
     const before = structuredClone(currentDoc())
     const next = applyEditableField(before, k, $(k).value)
     record(before, next)
@@ -863,10 +1038,15 @@ map.onpointerdown = e => {
       map.classList.add('is-panning')
       return
     }
-    if (e.button !== 0) return
     const pick = clientToTile(v2Viewport, activeMap, e.clientX, e.clientY, map.getBoundingClientRect())
     v2HoverTile = pick
     v2PickedTile = pick
+    scene.stop()
+    scene.pick(pick)
+    if (mapTools.start(e, pick)) {
+      draw()
+      return
+    }
     draw()
     if (pick) {
       hint(`已拾取格 (${pick.x}, ${pick.y}) · 索引 ${pick.index}`)
@@ -899,6 +1079,7 @@ map.onpointermove = e => {
     const nextHover = clientToTile(v2Viewport, activeMap, e.clientX, e.clientY, map.getBoundingClientRect())
     const prevKey = v2HoverTile ? `${v2HoverTile.x},${v2HoverTile.y}` : ''
     const nextKey = nextHover ? `${nextHover.x},${nextHover.y}` : ''
+    mapTools.move(e, nextHover)
     v2HoverTile = nextHover
     if (prevKey !== nextKey) {
       draw()
@@ -910,13 +1091,24 @@ map.onpointermove = e => {
   paint(e)
 }
 map.onpointerup = e => {
+  if (isV2() && !v2PanDrag) {
+    const active = getActiveV2Map(currentDoc())
+    if (active) mapTools.finish(e, clientToTile(v2Viewport, active, e.clientX, e.clientY, map.getBoundingClientRect()))
+    return
+  }
   if (v2PanDrag && e.pointerId === v2PanDrag.pointerId) {
     endV2PanDrag()
     return
   }
   finishStroke()
 }
+function cancelMapGesture() {
+  mapTools.cancel()
+  if (isV2()) draw()
+}
+window.addEventListener('blur', cancelMapGesture)
 map.onpointercancel = () => {
+  cancelMapGesture()
   if (v2PanDrag) {
     endV2PanDrag()
     return
@@ -927,6 +1119,7 @@ map.onpointercancel = () => {
   draw()
 }
 map.onlostpointercapture = () => {
+  cancelMapGesture()
   if (v2PanDrag) {
     endV2PanDrag()
     return
@@ -995,6 +1188,13 @@ async function openLoadedProject(result) {
   }
   loadWarning = result?.incomplete && result?.warning ? result.warning : ''
   selectedAssetId = null
+  scanner.reset()
+  sourcePanel.close()
+  cardPanel.close()
+  tiled.reset()
+  baselines.reset()
+  scene.reset()
+  mapTools.reset()
   selectedMapId = null
   selectedLayerId = null
   v2ViewportMapKey = null
@@ -1123,6 +1323,10 @@ async function runProjectTransition(actionLabel, fn) {
   if (player !== null || stroke || switching) return false
   if (!(await guardUnsavedChanges(actionLabel))) return false
   const mySwitch = ++switchSeq
+  scanner.reset()
+  sourcePanel.close()
+  cardPanel.close()
+  tiled.reset()
   switching = true
   updateControls()
   try {
@@ -1198,7 +1402,14 @@ function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000)
 }
 
-$('exportBtn').onclick = () => download(new Blob([JSON.stringify(currentDoc())]), 'project.json')
+$('exportBtn').onclick = () => {
+  try {
+    assertResolvedSheets(currentDoc())
+    download(new Blob([JSON.stringify(currentDoc())]), 'project.json')
+  } catch (error) {
+    say('工程导出失败 · ' + formatApiError(error))
+  }
+}
 $('importBtn').onclick = () => { if (player === null && !switching) $('file').click() }
 $('file').onchange = async e => {
   const f = e.target.files[0]
@@ -4933,6 +5144,54 @@ if ($('assetPackDialog')) {
   }
 }
 
+async function exportCurrentMap(tiledFormat) {
+  const map = getActiveV2Map(currentDoc())
+  if (!map || switching || player !== null || !session.state.projectId) return
+  const doc = structuredClone(currentDoc())
+  const job = session.beginJob('map-export')
+  const active = () => session.canApplyJob(job.token, { requireSameEditSeq: true, requireSameRev: true }) &&
+    getActiveV2Map(currentDoc())?.id === map.id
+  const buttons = [$('tiledExport'), $('mapPackExport')]
+  for (const button of buttons) button.disabled = true
+  try {
+    const { maps, assetIds } = mapDependencies(doc, [map.id])
+    const selected = doc.assets.filter(a => assetIds.has(a.id))
+    activeExportJobs.set(job.token, new Set(selected.map(a => a.currentHash)))
+    const bytes = new Map()
+    for (const asset of selected) {
+      const png = await fetchProjectAssetBytes(job.token.projectId, asset.currentHash, { signal: job.signal })
+      if (!active()) return
+      bytes.set(asset.id, png)
+    }
+    let zip, filename
+    if (tiledFormat) {
+      const plan = buildTiledPlan(doc, map.id, bytes)
+      zip = await createTiledZip(plan, JSZip)
+      filename = 'packforge-tiled.zip'
+    } else {
+      const plan = await buildAssetReleasePackPlan(doc, bytes, {
+        selectedMapIds: [map.id], packName: map.name, includeSingleFrames: false
+      })
+      if (!plan.ok) throw new Error(plan.reason)
+      const built = await createAssetReleaseZip(plan, JSZip)
+      if (!built.ok) throw new Error(built.reason)
+      zip = built.zipBytes
+      filename = built.filename
+    }
+    if (!active()) return
+    download(new Blob([zip], { type: 'application/zip' }), filename)
+    hint('已导出 ' + maps.length + ' 张地图、' + selected.length + ' 项素材')
+  } catch (error) {
+    if (active()) say('地图导出失败 · ' + formatApiError(error))
+  } finally {
+    activeExportJobs.delete(job.token)
+    session.endJob(job.token)
+    for (const button of buttons) button.disabled = false
+  }
+}
+$('tiledExport').onclick = () => exportCurrentMap(true)
+$('mapPackExport').onclick = () => exportCurrentMap(false)
+
 // ─── M01: Multi-Map, Dimension Resize & Layer Workbench ───
 
 let renameLayerTargetId = null
@@ -4958,9 +5217,11 @@ function closeAllMapDialogs() {
 }
 
 function renderMapWorkbench() {
+  mapTools.cancel()
   const section = $('mapWorkbenchSection')
   if (!section) return
   if (!isV2()) {
+    mapTools.refresh()
     section.hidden = true
     return
   }
@@ -4993,6 +5254,9 @@ function renderMapWorkbench() {
   if (!layerList) return
   layerList.replaceChildren()
 
+  mapTools.refresh()
+  scene.refresh()
+  baselines.refresh()
   if (!activeMap) {
     selectedLayerId = null
     if ($('v2LayerCount')) $('v2LayerCount').textContent = '0'
@@ -5024,6 +5288,7 @@ function renderMapWorkbench() {
     top.onclick = () => {
       selectedLayerId = layer.id
       renderMapWorkbench()
+      draw()
     }
 
     const nameEl = document.createElement('span')
@@ -5071,6 +5336,22 @@ function renderMapWorkbench() {
       render()
       hint(`图层「${layer.name}」已${res.layer.locked ? '锁定' : '解锁'}`)
     }
+
+    const occlusion = document.createElement('button')
+    occlusion.type = 'button'
+    occlusion.dataset.action = 'toggle-occlusion'
+    occlusion.textContent = layer.occludes ? '遮挡层' : '普通层'
+    occlusion.setAttribute('aria-pressed', String(Boolean(layer.occludes)))
+    occlusion.disabled = layer.locked
+    occlusion.onclick = () => {
+      if (switching || player !== null) return
+      const next = structuredClone(currentDoc())
+      const target = next.maps.find(m => m.id === activeMap.id).layers.find(l => l.id === layer.id)
+      target.occludes = !target.occludes
+      record(currentDoc(), next)
+      render()
+    }
+    btns.append(occlusion)
 
     const upBtn = document.createElement('button')
     upBtn.type = 'button'
@@ -5400,6 +5681,7 @@ function openMapResizeDialog() {
 if ($('v2MapSelect')) {
   $('v2MapSelect').onchange = () => {
     if (player !== null || switching || !isV2()) return
+    scene.stop()
     selectedMapId = $('v2MapSelect').value || null
     selectedLayerId = null
     renderMapWorkbench()

@@ -65,6 +65,15 @@ export function sha256Hex(input) {
     .join('')
 }
 
+export function encodeBase64(bytes) {
+  if (typeof globalThis.btoa !== 'function') return Buffer.from(bytes).toString('base64')
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 32768) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 32768))
+  }
+  return btoa(binary)
+}
+
 export function decodeBase64ToBytes(b64) {
   if (typeof globalThis.atob === 'function') {
     const bin = globalThis.atob(b64)

@@ -376,6 +376,13 @@ export function findReferencedFrameIds(doc, assetId) {
       }
     }
   }
+  for (const character of doc.characters ?? []) {
+    if (character.spriteId !== assetId || !character.spriteDirection) continue
+    const asset = doc.assets.find(a => a.id === assetId)
+    for (const frame of asset?.frames ?? []) {
+      if (frame.direction === character.spriteDirection) used.add(frame.id)
+    }
+  }
   return used
 }
 
@@ -420,7 +427,9 @@ export function applySlicePlanToDoc(doc, assetId, plan, options = {}) {
   const nextDoc = structuredClone(doc)
   const asset = nextDoc.assets[idx]
   // Non-destructive: NEVER touch sourceHash, currentHash, width, height, or source!
+  const solidById = new Map((asset.frames ?? []).map(frame => [frame.id, frame.solid]))
   asset.frames = mapping.resolvedFrames.map(fr => ({
+    ...(typeof solidById.get(fr.id) === 'boolean' ? { solid: solidById.get(fr.id) } : {}),
     id: fr.id,
     index: fr.index,
     col: fr.col,

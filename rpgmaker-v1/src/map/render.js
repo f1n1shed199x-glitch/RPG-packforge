@@ -96,6 +96,17 @@ export function createMapRenderCache(options = {}) {
     ? options.maxEntries
     : DEFAULT_MAX_CACHE_ENTRIES
   const entries = new Map()
+  // The editor replaces layer cell arrays and asset lists on every committed edit.
+  // Reuse scans only while those immutable references and map dimensions are unchanged.
+  const layerVersions = new WeakMap()
+  function layerVersion(doc, map, layer, token) {
+    const prior = layerVersions.get(layer.cells)
+    if (prior && prior.assets === doc.assets && prior.map === map && prior.token === token) return prior.version
+    const version = computeLayerContentVersion(doc, map, layer, token)
+    layerVersions.set(layer.cells, { assets: doc.assets, map, token, version })
+    return version
+  }
+
 
   function get(key) {
     if (!entries.has(key)) return null
@@ -135,6 +146,7 @@ export function createMapRenderCache(options = {}) {
     set,
     clearProject,
     clearAll,
+    ...(options.immutableLayers ? { layerVersion } : {}),
     keys,
     get size() { return entries.size }
   }
@@ -227,7 +239,10 @@ export function renderMapViewport(ctx, options = {}) {
     assetsReadyToken = '',
     drawFallbackTile = null,
     drawObject = null,
+    actor = null,
+    collision = null,
     hoverTile = null,
+    preview = null,
     createOffscreenCanvas = defaultCreateOffscreenCanvas
   } = options
 
@@ -299,12 +314,31 @@ export function renderMapViewport(ctx, options = {}) {
   const minChunkY = Math.floor(visibleRange.minY / chunkTiles)
   const maxChunkY = Math.floor(visibleRange.maxY / chunkTiles)
 
-  // Render visible layers strictly bottom -> top, only across visible chunks/tiles
-  for (const layer of visibleLayers) {
+  const tileCssW = tileWidth * zoom
+  const tileCssH = tileHeight * zoom
+  // Keep relative order within each group, with actors between the two groups.
+  const ordered = [...visibleLayers.filter(l => !l.occludes), ...visibleLayers.filter(l => l.occludes)]
+  let objectsDrawn = false
+  for (const layer of ordered) {
+    if (layer.occludes && !objectsDrawn) {
+      renderObjects()
+      objectsDrawn = true
+    }
+    const edits = preview?.layers.get(layer.id)
     if (!Array.isArray(layer.cells)) continue
     stats.drawnLayers += 1
 
-    const contentVersion = computeLayerContentVersion(doc, map, layer, assetsReadyToken)
+    const changedChunks = new Set()
+    if (edits?.size) {
+      for (const index of edits.keys()) {
+        const cx = Math.floor((index % map.width) / chunkTiles)
+        const cy = Math.floor(Math.floor(index / map.width) / chunkTiles)
+        changedChunks.add(cx + ',' + cy)
+      }
+    }
+    const contentVersion = cache?.layerVersion
+      ? cache.layerVersion(doc, map, layer, assetsReadyToken)
+      : computeLayerContentVersion(doc, map, layer, assetsReadyToken)
 
     for (let cy = minChunkY; cy <= maxChunkY; cy++) {
       const startY = cy * chunkTiles
@@ -326,7 +360,8 @@ export function renderMapViewport(ctx, options = {}) {
         })
         stats.cacheKeys.push(chunkKey)
 
-        let chunkEntry = cache ? cache.get(chunkKey) : null
+        const cacheable = cache && !changedChunks.has(cx + ',' + cy)
+        let chunkEntry = cacheable ? cache.get(chunkKey) : null
         if (chunkEntry) {
           stats.cacheHits += 1
         } else {
@@ -346,7 +381,7 @@ export function renderMapViewport(ctx, options = {}) {
               const rowOff = ty * map.width
               for (let tx = startX; tx < endX; tx++) {
                 const idx = rowOff + tx
-                const cell = layer.cells[idx]
+                const cell = edits?.has(idx) ? edits.get(idx).after : layer.cells[idx]
                 if (!cell) continue
                 nonEmptyCount += 1
                 drawMapTileCell(
@@ -362,7 +397,7 @@ export function renderMapViewport(ctx, options = {}) {
               }
             }
             chunkEntry = { canvas: off, nonEmptyCount, chunkPxW, chunkPxH }
-            if (cache) cache.set(chunkKey, chunkEntry)
+            if (cacheable) cache.set(chunkKey, chunkEntry)
           } else {
             // Direct visible-tile draw path (for headless/mock 2D contexts without offscreen canvas)
             const drawMinY = Math.max(startY, visibleRange.minY)
@@ -373,7 +408,7 @@ export function renderMapViewport(ctx, options = {}) {
               const rowOff = ty * map.width
               for (let tx = drawMinX; tx <= drawMaxX; tx++) {
                 const idx = rowOff + tx
-                const cell = layer.cells[idx]
+                const cell = edits?.has(idx) ? edits.get(idx).after : layer.cells[idx]
                 if (!cell) continue
                 stats.drawnTiles += 1
                 drawMapTileCell(
@@ -409,9 +444,22 @@ export function renderMapViewport(ctx, options = {}) {
     }
   }
 
+  if (!objectsDrawn) renderObjects()
+  if (collision) {
+    ctx.save()
+    for (let y = visibleRange.minY; y <= visibleRange.maxY; y++) {
+      for (let x = visibleRange.minX; x <= visibleRange.maxX; x++) {
+        const index = y * map.width + x
+        const blocked = collision(index)
+        if (!blocked && map.collision[index] === null) continue
+        ctx.fillStyle = blocked ? '#fd565877' : '#55e3ac55'
+        ctx.fillRect(panX + x * tileCssW, panY + y * tileCssH, tileCssW, tileCssH)
+      }
+    }
+    ctx.restore()
+  }
+
   // Optional grid overlay strictly within visible tile range
-  const tileCssW = tileWidth * zoom
-  const tileCssH = tileHeight * zoom
   if (showGrid && tileCssW >= 4 && tileCssH >= 4) {
     ctx.save()
     ctx.strokeStyle = '#122e3788'
@@ -435,17 +483,18 @@ export function renderMapViewport(ctx, options = {}) {
     ctx.restore()
   }
 
-  // Objects strictly within visible tile range
-  if (Array.isArray(map.objects)) {
-    for (const obj of map.objects) {
-      if (!obj) continue
-      if (obj.x < visibleRange.minX || obj.x > visibleRange.maxX || obj.y < visibleRange.minY || obj.y > visibleRange.maxY) {
-        continue
-      }
-      const ox = panX + obj.x * tileCssW
-      const oy = panY + obj.y * tileCssH
+  function renderObjects() {
+    for (const obj of map.objects ?? []) {
+      if (!obj || obj.visible === false) continue
+      const original = obj.kind === 'tiled' ? obj.extensions?.tiled?.object : null
+      const width = obj.kind === 'hotspot' ? obj.width : (original?.width || map.tileWidth) / map.tileWidth
+      const height = obj.kind === 'hotspot' ? obj.height : (original?.height || map.tileHeight) / map.tileHeight
+      if (obj.x + width <= visibleRange.minX || obj.x > visibleRange.maxX ||
+          obj.y + height <= visibleRange.minY || obj.y > visibleRange.maxY) continue
+      const ox = panX + obj.x * tileCssW + (obj.offsetX ?? 0) * zoom
+      const oy = panY + obj.y * tileCssH + (obj.offsetY ?? 0) * zoom
       if (typeof drawObject === 'function') {
-        drawObject(ctx, obj, ox, oy, tileCssW, tileCssH)
+        drawObject(ctx, obj, ox, oy, tileCssW * width, tileCssH * height)
       } else if (obj.kind === 'door') {
         ctx.save()
         ctx.fillStyle = '#ffd875aa'
@@ -462,6 +511,18 @@ export function renderMapViewport(ctx, options = {}) {
         ctx.restore()
       }
     }
+    if (actor && drawObject) {
+      drawObject(ctx, { ...actor, kind: 'player' }, panX + actor.x * tileCssW, panY + actor.y * tileCssH, tileCssW, tileCssH)
+    }
+  }
+
+  if (preview?.selection) {
+    const { x, y, width, height } = preview.selection
+    ctx.save()
+    ctx.strokeStyle = '#85e0be'
+    ctx.lineWidth = 2
+    ctx.strokeRect(panX + x * tileCssW, panY + y * tileCssH, width * tileCssW, height * tileCssH)
+    ctx.restore()
   }
 
   // Hover highlight indicator (pure UI overlay, never touches map data)

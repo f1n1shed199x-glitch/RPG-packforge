@@ -1,4 +1,5 @@
 // Multi-map, Dimension Resize & Layer Document Operations (M01)
+import { scheduleReferences } from '../characters/schedule.js'
 // Pure ESM compatible with both Node.js and native browser ES modules.
 //
 // Core invariants (01_共享约定.md Section C & M01):
@@ -245,7 +246,7 @@ export function deleteMapInDoc(doc, mapId) {
     return { ok: false, code: 'MAP_NOT_FOUND', reason: `未找到地图：${String(mapId)}` }
   }
 
-  const refs = []
+  const refs = scheduleReferences(doc, mapId)
   for (const m of doc.maps) {
     if (!m || m.id === mapId) continue
     for (const obj of m.objects || []) {
@@ -263,7 +264,7 @@ export function deleteMapInDoc(doc, mapId) {
     return {
       ok: false,
       code: 'MAP_REFERENCED',
-      reason: `该地图仍被 ${refs.length} 处引用（${refs.slice(0, 3).join('、')}），请先解除引用`,
+      reason: `该地图仍被 ${refs.length} 处引用（${refs.join('、')}），请先解除引用`,
       refs
     }
   }
@@ -493,7 +494,9 @@ export function previewMapResize(doc, mapId, options = {}) {
   for (const obj of map.objects || []) {
     const shiftedX = obj.x + dx
     const shiftedY = obj.y + dy
-    if (shiftedX < 0 || shiftedX >= newW || shiftedY < 0 || shiftedY >= newH) {
+    const maxX = newW - (obj.kind === 'hotspot' ? obj.width : 1)
+    const maxY = newH - (obj.kind === 'hotspot' ? obj.height : 1)
+    if (shiftedX < 0 || shiftedX > maxX || shiftedY < 0 || shiftedY > maxY) {
       croppedObjects.push({
         id: obj.id,
         kind: obj.kind,
@@ -501,8 +504,9 @@ export function previewMapResize(doc, mapId, options = {}) {
         oldY: obj.y,
         shiftedX,
         shiftedY,
-        suggestedX: clampCoord(shiftedX, newW),
-        suggestedY: clampCoord(shiftedY, newH)
+        maxX, maxY,
+        suggestedX: clampCoord(shiftedX, maxX + 1),
+        suggestedY: clampCoord(shiftedY, maxY + 1)
       })
     } else {
       survivingObjects.push({
@@ -594,7 +598,7 @@ export function applyMapResize(doc, mapId, options = {}) {
   for (const co of preview.croppedObjects) {
     const manual = objectRelocations?.[co.id]
     if (manual && Number.isInteger(manual.x) && Number.isInteger(manual.y)) {
-      if (manual.x < 0 || manual.x >= newWidth || manual.y < 0 || manual.y >= newHeight) {
+      if (manual.x < 0 || manual.x > co.maxX || manual.y < 0 || manual.y > co.maxY) {
         return {
           ok: false,
           code: 'INVALID_OBJECT_RELOCATION',
@@ -603,7 +607,7 @@ export function applyMapResize(doc, mapId, options = {}) {
         }
       }
       resolvedObjectCoords.set(co.id, { x: manual.x, y: manual.y })
-    } else if (autoClampObjects) {
+    } else if (autoClampObjects && co.maxX >= 0 && co.maxY >= 0) {
       resolvedObjectCoords.set(co.id, { x: co.suggestedX, y: co.suggestedY })
     } else {
       missingRelocations.push(co)

@@ -10,12 +10,13 @@
 // 4. Bytes held by history, baselines, trash, drafts, or active export tasks are NEVER purgeable;
 //    whenever scan scope is incomplete, permanent cleanup is strictly disabled.
 
-import { DOCUMENT_FORMAT_V2, SHA256_RE, validateDocument } from './schema.js'
+import { BASELINE_FORMAT, DOCUMENT_FORMAT_V2, SHA256_RE, validateDocument, sourceRevisions } from './schema.js'
 
 const isPlainObject = v => v !== null && typeof v === 'object' && !Array.isArray(v)
 
 export const REFERENCE_KIND_LABELS = Object.freeze({
   map_layer: '地图图层',
+  xnb_sheet: '地图草稿图集',
   map_object: '地图对象',
   character_portrait: '角色立绘',
   character_sprite: '角色精灵',
@@ -264,6 +265,16 @@ export function collectAssetReferences(doc, assetId) {
     }
   }
 
+  for (const draft of doc.extensions?.xnbDrafts ?? []) {
+    for (const binding of draft.bindings ?? []) {
+      if (binding.assetId !== assetId) continue
+      refs.push({
+        kind: 'xnb_sheet', category: 'map', mapId: draft.map.id, mapName: draft.map.name,
+        count: 1, frameIds: [], path: 'extensions/xnbDrafts/' + draft.map.id + '/bindings/' + binding.sheetId
+      })
+    }
+  }
+
   // 2) Characters (portraitId & spriteId)
   if (Array.isArray(doc.characters)) {
     for (const ch of doc.characters) {
@@ -290,7 +301,8 @@ export function collectAssetReferences(doc, assetId) {
           characterName: cname,
           field: 'spriteId',
           count: 1,
-          frameIds: [],
+          frameIds: ch.spriteDirection ? (doc.assets.find(a => a.id === assetId)?.frames ?? [])
+            .filter(f => f.direction === ch.spriteDirection).map(f => f.id) : [],
           path: `characters/${cid}/spriteId`
         })
       }
@@ -384,6 +396,9 @@ export function previewAssetReplacement(doc, sourceAssetId, targetAssetId, optio
   if (!targetAsset) return { ok: false, code: 'TARGET_NOT_FOUND', reason: '找不到目标素材' }
 
   const refReport = collectAssetReferences(doc, sourceAssetId)
+  if (refReport.references.some(r => r.kind === 'xnb_sheet')) {
+    return { ok: false, code: 'DRAFT_BINDING', reason: '请先在地图草稿中重新绑定图集' }
+  }
   const includeBaselines = Boolean(options.includeBaselines)
   const frameOverrides = isPlainObject(options.frameOverrides) ? options.frameOverrides : {}
 
@@ -421,8 +436,11 @@ export function previewAssetReplacement(doc, sourceAssetId, targetAssetId, optio
     warnings.push(`帧数不同：原 ${sourceLayout.frameCount} 帧 → 目标 ${targetLayout.frameCount} 帧`)
   }
 
-  const targetRefs = refReport.references.filter(r => includeBaselines || r.category !== 'baseline')
-  const skippedBaselineRefs = refReport.references.filter(r => !includeBaselines && r.category === 'baseline')
+  const baselines = Array.isArray(doc.extensions?.baselines) ? doc.extensions.baselines : []
+  const preserved = new Set(baselines.filter(b => b?.format === BASELINE_FORMAT).map(b => b.id))
+  const shouldReplace = r => r.category !== 'baseline' || (includeBaselines && !preserved.has(r.baselineId))
+  const targetRefs = refReport.references.filter(shouldReplace)
+  const skippedBaselineRefs = refReport.references.filter(r => !shouldReplace(r))
 
   // Collect all distinct frameIds referenced by targetRefs
   const usedFrameIds = new Set()
@@ -601,7 +619,7 @@ export function applyAssetReplacement(doc, sourceAssetId, targetAssetId, options
 
   if (includeBaselines && Array.isArray(next.extensions?.baselines)) {
     for (const b of next.extensions.baselines) {
-      if (!isPlainObject(b)) continue
+      if (!isPlainObject(b) || b.format === BASELINE_FORMAT) continue
       if (Array.isArray(b.assetIds)) {
         b.assetIds = b.assetIds.map(id => {
           if (id === sourceAssetId) {
@@ -818,7 +836,7 @@ export function collectDocumentHeldHashes(doc, scope = 'current', rev = null) {
 
   // 4) Non-external managed text sources
   if (Array.isArray(doc.sources)) {
-    for (const s of doc.sources) {
+    for (const s of sourceRevisions(doc.sources)) {
       if (!isPlainObject(s)) continue
       if (s.storage === 'external' || s.externalOnly === true) continue
       pushHash(s.hash, 'source', s.id, `源文件「${s.title ?? s.id}」`, `sources/${s.id}/hash`)

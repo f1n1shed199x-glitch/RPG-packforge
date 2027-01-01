@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const allSuites = ['unit', 'storage', 'convert', 'browser', 'B01', 'B02', 'B03', 'B04', 'B05', 'B06', 'B07', 'P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'M01', 'M02']
+const allSuites = ['unit', 'storage', 'convert', 'browser', 'B01', 'B02', 'B03', 'B04', 'B05', 'B06', 'B07', 'P01', 'P02', 'P03', 'P04', 'P05', 'P06', 'P07', 'P08', 'M01', 'M02', 'M03', 'M04', 'M05', 'M06', 'M07', 'M08', 'M09', 'X01', 'X02', 'X03', 'X04', 'X05', 'N01', 'N02', 'N03', 'N04', 'N05']
 const requested = process.argv.slice(2)
 const suites = requested.length ? requested : allSuites
 

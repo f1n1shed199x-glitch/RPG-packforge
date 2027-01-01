@@ -28,11 +28,14 @@ export interface TbinTileSheet {
 }
 
 export interface TbinTileFrame {
+  blendMode: number;
+  props: TbinProperties;
   sheetId: string;
   tileIndex: number;
 }
 
 export interface TbinStaticTile {
+  blendMode: number;
   kind: 'static';
   sheetId: string;
   tileIndex: number;
@@ -83,6 +86,9 @@ export interface ParsedActionSpot {
 }
 
 export interface ParsedStardewMap {
+  sourceId: string;
+  trailingBytes: number;
+  description: string;
   key: string; // canonical lowercase map key, e.g. 'town', 'farm', 'seedshop'
   originalName: string; // e.g. 'Town', 'Farm', 'SeedShop'
   id: string;
@@ -166,19 +172,19 @@ class BinReader {
   }
 
   readByte(): number {
-    if (this.pos >= this.bytes.length) throw new Error('Unexpected EOF reading byte');
+    if (this.pos >= this.bytes.length) throw new Error(`tBIN10 截断，偏移 ${this.pos}，读取 byte`);
     return this.bytes[this.pos++];
   }
 
   readInt32(): number {
-    if (this.pos + 4 > this.bytes.length) throw new Error('Unexpected EOF reading int32');
+    if (this.pos + 4 > this.bytes.length) throw new Error(`tBIN10 截断，偏移 ${this.pos}，读取 int32`);
     const v = this.view.getInt32(this.pos, true);
     this.pos += 4;
     return v;
   }
 
   readFloat32(): number {
-    if (this.pos + 4 > this.bytes.length) throw new Error('Unexpected EOF reading float32');
+    if (this.pos + 4 > this.bytes.length) throw new Error(`tBIN10 截断，偏移 ${this.pos}，读取 float32`);
     const v = this.view.getFloat32(this.pos, true);
     this.pos += 4;
     return v;
@@ -186,7 +192,7 @@ class BinReader {
 
   readBytes(len: number): Uint8Array {
     if (len < 0 || this.pos + len > this.bytes.length) {
-      throw new Error(`Unexpected EOF reading ${len} bytes at ${this.pos}/${this.bytes.length}`);
+      throw new Error(`tBIN10 长度无效或截断，偏移 ${this.pos}，读取 ${len} 字节`);
     }
     const slice = this.bytes.subarray(this.pos, this.pos + len);
     this.pos += len;
@@ -195,14 +201,15 @@ class BinReader {
 
   readTbinString(): string {
     const len = this.readInt32();
-    if (len <= 0) return '';
+    if (len === 0) return '';
     return textDecoder.decode(this.readBytes(len));
   }
 }
 
 function readTbinProperties(r: BinReader): TbinProperties {
   const count = r.readInt32();
-  const props: TbinProperties = {};
+  if (count < 0) throw new Error(`属性数量无效，偏移 ${r.pos - 4}`);
+  const props: TbinProperties = Object.create(null);
   for (let i = 0; i < count; i++) {
     const key = r.readTbinString();
     const type = r.readByte();
@@ -211,7 +218,9 @@ function readTbinProperties(r: BinReader): TbinProperties {
     } else if (type === 1) {
       props[key] = r.readInt32();
     } else if (type === 2) {
-      props[key] = r.readFloat32();
+      const value = r.readFloat32();
+      if (!Number.isFinite(value)) throw new Error(`属性 "${key}" 浮点值无效，偏移 ${r.pos - 4}`);
+      props[key] = value;
     } else if (type === 3) {
       props[key] = r.readTbinString();
     } else {
@@ -232,13 +241,14 @@ export function parseTbinBuffer(rawBytes: Uint8Array, fileNameHint: string): Par
   }
 
   const mapId = r.readTbinString();
-  r.readTbinString(); // description
+  const description = r.readTbinString();
   const mapProps = readTbinProperties(r);
 
   // TileSheets
   const sheetCount = r.readInt32();
+  if (sheetCount < 0) throw new Error(`图集数量无效，偏移 ${r.pos - 4}`);
   const tileSheets: TbinTileSheet[] = [];
-  const tileSheetById: Record<string, TbinTileSheet> = {};
+  const tileSheetById: Record<string, TbinTileSheet> = Object.create(null);
 
   for (let i = 0; i < sheetCount; i++) {
     const id = r.readTbinString();
@@ -263,7 +273,7 @@ export function parseTbinBuffer(rawBytes: Uint8Array, fileNameHint: string): Par
           const idxNum = Number(rest.slice(0, atIdx));
           const propName = rest.slice(atIdx + 1);
           if (Number.isFinite(idxNum)) {
-            if (!tileIndexProps[idxNum]) tileIndexProps[idxNum] = {};
+            if (!tileIndexProps[idxNum]) tileIndexProps[idxNum] = Object.create(null);
             tileIndexProps[idxNum][propName] = v;
           }
         }
@@ -292,12 +302,14 @@ export function parseTbinBuffer(rawBytes: Uint8Array, fileNameHint: string): Par
 
   // Layers
   const layerCount = r.readInt32();
+  if (layerCount < 1) throw new Error(`图层数量无效，偏移 ${r.pos - 4}`);
   const layers: TbinLayer[] = [];
-  const layerById: Record<string, TbinLayer> = {};
+  const layerById: Record<string, TbinLayer> = Object.create(null);
   let mapWidth = 0;
   let mapHeight = 0;
   let mapTileW = 16;
   let mapTileH = 16;
+  let totalCells = 0;
 
   for (let i = 0; i < layerCount; i++) {
     const id = r.readTbinString();
@@ -309,6 +321,12 @@ export function parseTbinBuffer(rawBytes: Uint8Array, fileNameHint: string): Par
     const tileHeight = r.readInt32();
     const properties = readTbinProperties(r);
 
+    // Check the declared dimensions before allocating the layer array.
+    totalCells += width * height;
+    if (width < 1 || height < 1 || width > 4096 || height > 4096 ||
+        totalCells > 4_000_000 || Math.max(mapWidth, width) * Math.max(mapHeight, height) > 1_000_000) {
+      throw new Error('tBIN10 地图尺寸或图层总格数超出支持范围');
+    }
     if (width > mapWidth) mapWidth = width;
     if (height > mapHeight) mapHeight = height;
     if (tileWidth > 0) mapTileW = tileWidth;
@@ -323,17 +341,21 @@ export function parseTbinBuffer(rawBytes: Uint8Array, fileNameHint: string): Par
         const tag = r.readByte();
         if (tag === 0x4e) {
           const skip = r.readInt32();
-          x += Math.max(0, skip);
+          if (skip < 1 || skip > width - x) {
+            throw new Error(`图层 "${id}" (${x},${y}) 空格越界，偏移 ${r.pos - 4}`);
+          }
+          x += skip;
         } else if (tag === 0x54) {
           activeSheetId = r.readTbinString();
         } else if (tag === 0x53) {
           const tileIndex = r.readInt32();
-          r.readByte(); // blendMode
+          const blendMode = r.readByte();
           const tileProps = readTbinProperties(r);
           if (x < width) {
             tiles[y * width + x] = {
               kind: 'static',
               sheetId: activeSheetId,
+              blendMode,
               tileIndex,
               props: tileProps,
             };
@@ -342,6 +364,9 @@ export function parseTbinBuffer(rawBytes: Uint8Array, fileNameHint: string): Par
         } else if (tag === 0x41) {
           const frameInterval = r.readInt32();
           const frameCount = r.readInt32();
+          if (frameCount < 1 || frameInterval < 0) {
+            throw new Error(`图层 "${id}" (${x},${y}) 动画参数无效，偏移 ${r.pos - 8}`);
+          }
           const frames: TbinTileFrame[] = [];
           let animSheetId = activeSheetId;
           let readFrames = 0;
@@ -351,9 +376,9 @@ export function parseTbinBuffer(rawBytes: Uint8Array, fileNameHint: string): Par
               animSheetId = r.readTbinString();
             } else if (ftag === 0x53) {
               const tileIndex = r.readInt32();
-              r.readByte(); // blendMode
-              readTbinProperties(r);
-              frames.push({ sheetId: animSheetId, tileIndex });
+              const blendMode = r.readByte();
+              const props = readTbinProperties(r);
+              frames.push({ sheetId: animSheetId, tileIndex, blendMode, props });
               readFrames++;
             } else {
               throw new Error(`Unexpected AnimatedTile frame tag 0x${ftag.toString(16)}`);
@@ -363,7 +388,7 @@ export function parseTbinBuffer(rawBytes: Uint8Array, fileNameHint: string): Par
           if (x < width && frames.length > 0) {
             tiles[y * width + x] = {
               kind: 'animated',
-              frameInterval: Math.max(50, frameInterval),
+              frameInterval,
               frames,
               props: animProps,
             };
@@ -670,6 +695,9 @@ export function parseTbinBuffer(rawBytes: Uint8Array, fileNameHint: string): Par
     key: normalizeMapKey(originalName),
     originalName,
     id: mapId || originalName,
+    sourceId: mapId,
+    trailingBytes: rawBytes.length - r.pos,
+    description,
     width: mapWidth,
     height: mapHeight,
     tileWidth: mapTileW,

@@ -1,6 +1,9 @@
 // Engineering document v2 schema & pure validator (Node + Browser ESM)
+import { scheduleIssues, DIRECTIONS } from '../characters/schedule.js'
 
 export const DOCUMENT_FORMAT_V2 = 2
+export const MAX_PROJECT_JSON_BYTES = 32 * 1024 * 1024
+export const BASELINE_FORMAT = 'map-baseline/1'
 export const MAX_MAP_DIM = 4096
 export const MAX_MAP_CELLS = 1_000_000
 export const MAX_ASSET_DIM = 16384
@@ -24,6 +27,52 @@ export function createEmptyDocumentV2(name = '未命名工程') {
     activities: [],
     extensions: {}
   }
+}
+
+export function sourceRevisions(sources) {
+  return sources.flatMap(source => [source, ...(Array.isArray(source?.history) ? source.history : [])])
+}
+
+function validCandidates(source) {
+  if (source.candidates === undefined) return true
+  if (!Array.isArray(source.candidates)) return false
+  const ids = new Set()
+  const length = source.segments?.at(-1)?.end
+  for (const candidate of source.candidates) {
+    if (!isNonEmptyString(candidate?.id, 128) || ids.has(candidate.id) ||
+        !isNonEmptyString(candidate.kind) || !isNonEmptyString(candidate.field) ||
+        !['explicit', 'inferred', 'manual'].includes(candidate.origin) ||
+        !['pending', 'accepted', 'rejected', 'conflict'].includes(candidate.status) ||
+        !Array.isArray(candidate.evidence) || !candidate.evidence.length) return false
+    ids.add(candidate.id)
+    for (const evidence of candidate.evidence) {
+      if (evidence?.sourceId !== source.id || evidence.revision !== source.revision ||
+          !isNonNegInt(evidence.start) || !isPosInt(evidence.end) ||
+          evidence.end <= evidence.start || evidence.end > length) return false
+    }
+  }
+  return true
+}
+
+function validSourceRanges(source) {
+  if (source.segments === undefined && source.chapters === undefined) return true
+  const { chapters, segments } = source
+  if (!Array.isArray(chapters) || !chapters.length || !Array.isArray(segments) || !segments.length) return false
+  let end = 0
+  for (const chapter of chapters) {
+    if (typeof chapter?.title !== 'string' || chapter.start !== end || !isPosInt(chapter.end) || chapter.end <= end) return false
+    end = chapter.end
+  }
+  const length = end
+  end = 0
+  for (const part of segments) {
+    const chapter = chapters[part?.chapter]
+    if (!chapter || !isNonNegInt(part.chapter) || part.start !== end || !isPosInt(part.end) ||
+        part.end <= end || part.end > chapter.end || !isNonNegInt(part.contextStart) ||
+        part.contextStart < chapter.start || part.contextStart > part.start || typeof part.done !== 'boolean') return false
+    end = part.end
+  }
+  return end === length
 }
 
 export function validateDocument(doc) {
@@ -98,12 +147,44 @@ export function validateDocument(doc) {
           if (typeof fr.anchorX !== 'number' || !Number.isFinite(fr.anchorX)) add(`${fp}.anchorX`, 'invalid_anchor', aid)
           if (typeof fr.anchorY !== 'number' || !Number.isFinite(fr.anchorY)) add(`${fp}.anchorY`, 'invalid_anchor', aid)
           if (!isNonNegInt(fr.durationMs, 600000)) add(`${fp}.durationMs`, 'invalid_duration', aid)
+          if (fr.solid !== undefined && typeof fr.solid !== 'boolean') add(`${fp}.solid`, 'expected_boolean', aid)
           if (fr.direction !== null && fr.direction !== undefined && typeof fr.direction !== 'string') add(`${fp}.direction`, 'invalid_direction', aid)
         })
       }
     }
     if (aid) assetFrameMap.set(aid, asset.frames !== undefined ? frameSet : null)
   })
+
+  // Drafts may have unresolved sheets, but every saved binding must reference a live asset.
+  const drafts = doc.extensions?.xnbDrafts
+  if (drafts !== undefined && !Array.isArray(drafts)) add('extensions.xnbDrafts', 'expected_array')
+  if (Array.isArray(drafts)) {
+    const ids = new Set()
+    drafts.forEach((draft, i) => {
+      const p = 'extensions.xnbDrafts[' + i + ']'
+      const map = draft?.map
+      const sheets = map?.extensions?.tbin?.tileSheets
+      if (!isNonEmptyString(map?.id, 128) || ids.has(map.id) || !isNonEmptyString(map.name) ||
+          typeof draft.source?.path !== 'string' || !Array.isArray(sheets) ||
+          !sheets.every(s => typeof s?.id === 'string' && typeof s.imageSource === 'string') ||
+          !Array.isArray(map.layers) || !map.layers.every(layer => typeof layer?.name === 'string' &&
+            Array.isArray(layer.extensions?.tbin?.tiles) && layer.extensions.tbin.tiles.every(tile =>
+              tile?.kind === 'animated' ? Array.isArray(tile.frames) && tile.frames.every(f => typeof f?.sheetId === 'string') :
+                typeof tile?.sheetId === 'string')) || !Array.isArray(draft.bindings)) {
+        add(p, 'invalid_map_draft')
+        return
+      }
+      ids.add(map.id)
+      const bound = new Set()
+      draft.bindings.forEach((binding, j) => {
+        if (typeof binding?.sheetId !== 'string' || bound.has(binding.sheetId) || !assetIds.has(binding.assetId)) {
+          add(p + '.bindings[' + j + ']', 'invalid_sheet_binding')
+          return
+        }
+        bound.add(binding.sheetId)
+      })
+    })
+  }
 
   // 2. Characters (collect IDs first for cross-references)
   const characterIds = new Set()
@@ -121,6 +202,40 @@ export function validateDocument(doc) {
     }
     if (ch.spriteId !== undefined && ch.spriteId !== null && !assetIds.has(ch.spriteId)) {
       add(`${p}.spriteId`, 'missing_asset_reference', cid)
+    }
+  })
+
+  doc.characters.forEach((ch, index) => {
+    const path = 'characters[' + index + ']'
+    if (!isPlainObject(ch)) return
+    if (ch.spriteDirection !== undefined) {
+      const asset = doc.assets.find(a => a.id === ch.spriteId)
+      if (!DIRECTIONS.includes(ch.spriteDirection) || !Array.isArray(asset?.frames) ||
+          !asset.frames.some(f => f?.direction === ch.spriteDirection)) {
+        add(path + '.spriteDirection', '缺少对应方向的动画帧', ch.id)
+      }
+    }
+    if (Array.isArray(ch.schedule)) {
+      const slots = ch.schedule.filter(slot => isPlainObject(slot) && ('startMinute' in slot || 'endMinute' in slot))
+      for (const issue of scheduleIssues(doc, slots)) add(path + '.schedule' + issue.path, issue.reason, ch.id)
+    }
+    if (ch.initialAffinity !== undefined && (!Number.isFinite(ch.initialAffinity) || Math.abs(ch.initialAffinity) > 100)) {
+      add(path + '.initialAffinity', '好感须在 -100 到 100 之间', ch.id)
+    }
+    if (Array.isArray(ch.relationships)) {
+      ch.relationships.forEach((relation, i) => {
+        if (!characterIds.has(relation?.targetId)) add(path + '.relationships[' + i + '].targetId', '关系目标不存在', ch.id)
+      })
+    }
+    if (ch.psychAxes !== undefined && !Array.isArray(ch.psychAxes)) add(path + '.psychAxes', 'expected_array', ch.id)
+    if (Array.isArray(ch.psychAxes)) {
+      ch.psychAxes.forEach((axis, i) => {
+        const key = path + '.psychAxes[' + i + ']'
+        if (!isNonEmptyString(axis?.name)) add(key + '.name', '请填写心理轴名称', ch.id)
+        if (axis?.initial !== undefined && (!Number.isFinite(axis.initial) || axis.initial < 0 || axis.initial > 100)) {
+          add(key + '.initial', '心理轴初值须在 0 到 100 之间', ch.id)
+        }
+      })
     }
   })
 
@@ -168,6 +283,7 @@ export function validateDocument(doc) {
         if (!isNonEmptyString(layer.name)) add(`${lp}.name`, 'invalid_name', mid)
         if (typeof layer.visible !== 'boolean') add(`${lp}.visible`, 'expected_boolean', mid)
         if (typeof layer.locked !== 'boolean') add(`${lp}.locked`, 'expected_boolean', mid)
+        if (layer.occludes !== undefined && typeof layer.occludes !== 'boolean') add(`${lp}.occludes`, 'expected_boolean', mid)
 
         if (!Array.isArray(layer.cells)) {
           add(`${lp}.cells`, 'expected_array', mid)
@@ -232,7 +348,12 @@ export function validateDocument(doc) {
         if (obj.characterId !== undefined && obj.characterId !== null && !characterIds.has(obj.characterId)) {
           add(`${op}.characterId`, 'missing_character_reference', mid)
         }
+        if (obj.kind === 'hotspot') {
+          if (!isPosInt(obj.width, MAX_MAP_DIM) || obj.x + obj.width > m.width) add(`${op}.width`, 'hotspot_out_of_bounds', mid)
+          if (!isPosInt(obj.height, MAX_MAP_DIM) || obj.y + obj.height > m.height) add(`${op}.height`, 'hotspot_out_of_bounds', mid)
+        }
         if (obj.kind === 'door') {
+          if (obj.facing !== undefined && !['up', 'right', 'down', 'left'].includes(obj.facing)) add(`${op}.facing`, 'invalid_direction', mid)
           const target = mapBounds.get(obj.targetMapId)
           if (!target) {
             add(`${op}.targetMapId`, 'missing_map_reference', mid)
@@ -283,6 +404,20 @@ export function validateDocument(doc) {
     if (typeof src.hash !== 'string' || !SHA256_RE.test(src.hash)) add(`${p}.hash`, 'invalid_sha256', sid)
     if (!isNonEmptyString(src.title)) add(`${p}.title`, 'invalid_title', sid)
     if (!isNonEmptyString(src.encoding, 32)) add(`${p}.encoding`, 'invalid_encoding', sid)
+    if (!validSourceRanges(src)) add(p + '.segments', 'invalid_source_ranges', sid)
+    else if (!validCandidates(src)) add(p + '.candidates', 'invalid_candidates', sid)
+    if (src.history !== undefined && !Array.isArray(src.history)) add(p + '.history', 'expected_array', sid)
+    const revisions = new Set([src.revision])
+    for (const old of Array.isArray(src.history) ? src.history : []) {
+      if (!isPlainObject(old) || old.id !== sid || !isPosInt(old.revision) ||
+          old.revision >= src.revision || revisions.has(old.revision) || !SHA256_RE.test(old.hash) ||
+          !isNonEmptyString(old.title) || !isNonEmptyString(old.encoding, 32) ||
+          !validSourceRanges(old) || !validCandidates(old)) {
+        add(p + '.history', 'invalid_source_revision', sid)
+        continue
+      }
+      revisions.add(old.revision)
+    }
   })
 
   return { ok: issues.length === 0, format: DOCUMENT_FORMAT_V2, issues }

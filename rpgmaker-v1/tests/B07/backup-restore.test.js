@@ -109,6 +109,8 @@ async function captureCanvasHash(url) {
     page.setDefaultTimeout(15000)
     await page.goto(url)
     await page.waitForFunction(() => document.querySelector('#status').textContent.includes('已保存'))
+    // The saved status can precede asynchronous decoding of the visible tile images.
+    await page.waitForFunction(() => document.querySelector('#map').dataset.assetsReady === 'true')
     const dataUrl = await page.evaluate(() => document.querySelector('#map').toDataURL('image/png'))
     const name = await page.inputValue('#name')
     const notice = await page.textContent('#v2Notice')

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { inflateSync } from 'node:zlib'
 import { valid as validV1 } from '../../model.js'
-import { validateDocument as validateV2, MAX_ASSET_DIM } from '../core/schema.js'
+import { validateDocument as validateV2, MAX_ASSET_DIM, sourceRevisions } from '../core/schema.js'
 import { inspectPngBytes } from '../assets/library.js'
 import { findUnusedSpriteSheets } from '../core/references.js'
 
@@ -454,7 +454,7 @@ export function createProjectRepository(root, options = {}) {
   function collectExternalSourceRefs(doc) {
     if (!doc || doc.format !== 2 || !Array.isArray(doc.sources)) return []
     const refs = []
-    for (const src of doc.sources) {
+    for (const src of sourceRevisions(doc.sources)) {
       if (!isExternalOnlySource(src)) continue
       refs.push({
         kind: 'external_source',
@@ -495,7 +495,7 @@ export function createProjectRepository(root, options = {}) {
       }
     }
     if (Array.isArray(doc.sources)) {
-      for (const src of doc.sources) {
+      for (const src of sourceRevisions(doc.sources)) {
         if (!src || typeof src !== 'object' || isExternalOnlySource(src)) continue
         const h = src.hash
         if (typeof h !== 'string' || !SHA256_RE.test(h)) continue

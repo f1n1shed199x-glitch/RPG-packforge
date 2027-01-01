@@ -12,6 +12,7 @@
 //    exact UTF-8/PNG byte length and lowercase SHA-256 digest.
 
 import { DOCUMENT_FORMAT_V2 } from '../core/schema.js'
+import { mapDependencies, publicMap } from './maps.js'
 import { sha256Hex, parsePngDimensions } from '../core/hash.js'
 import { decodePngToRgba, encodeRgbaToPng } from '../pixel/document.js'
 import { extractCleanFramePixels, readWalkAnimationFromAsset } from '../pixel/frames.js'
@@ -130,16 +131,23 @@ export async function buildAssetReleasePackPlan(doc, assetBytesById, options = {
     return { ok: false, code: 'EMPTY_PACK_NAME', reason: '素材包名称不能为空' }
   }
 
+  const mapSelection = options.selectedMapIds?.length ? mapDependencies(doc, options.selectedMapIds) : null
   const selectedSet = Array.isArray(options.selectedAssetIds)
     ? new Set(options.selectedAssetIds)
-    : null
+    : mapSelection ? new Set() : null
+  if (mapSelection) {
+    if (!includeAtlas || options.selectedFrameIdsByAsset) {
+      return { ok: false, code: 'MAP_REQUIRES_ATLAS', reason: '地图需要完整图集及全部引用帧' }
+    }
+    for (const id of mapSelection.assetIds) selectedSet.add(id)
+  }
   const selectedAssets = doc.assets.filter(a => {
     if (!a || typeof a !== 'object') return false
     if (selectedSet) return selectedSet.has(a.id)
     return true
   })
 
-  if (selectedAssets.length === 0) {
+  if (selectedAssets.length === 0 && !mapSelection) {
     return { ok: false, code: 'NO_ASSETS_SELECTED', reason: '请至少勾选 1 项素材后再导出素材包' }
   }
 
@@ -171,6 +179,7 @@ export async function buildAssetReleasePackPlan(doc, assetBytesById, options = {
       }
     }
     const pngBytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw)
+    if (mapSelection && sha256Hex(pngBytes) !== asset.currentHash) throw new Error('图集 ' + asset.id + ' 摘要不符')
     const dims = parsePngDimensions(pngBytes)
     if (!dims || dims.width !== asset.width || dims.height !== asset.height) {
       return {
@@ -305,6 +314,35 @@ export async function buildAssetReleasePackPlan(doc, assetBytesById, options = {
   const indexBytes = textEncoder.encode(indexText)
   rawFiles.set('assets/index.json', indexBytes)
 
+  if (mapSelection) {
+    const index = []
+    const frames = new Map(publicAssets.map(a => [a.id, new Set(a.frames.map(f => f.id))]))
+    usedNormalizedPaths.add('maps/index.json')
+    for (const map of mapSelection.maps) {
+      const output = publicMap(doc, map)
+      for (const layer of output.layers) {
+        for (const cell of layer.cells) {
+          if (cell && !frames.get(cell.assetId)?.has(cell.frameId)) {
+            throw new Error('地图 ' + map.id + ' 缺少瓦片帧 ' + cell.frameId)
+          }
+        }
+      }
+      for (const obj of output.objects) {
+        if (obj.spriteAssetId && (!frames.has(obj.spriteAssetId) ||
+            (obj.spriteFrameId && !frames.get(obj.spriteAssetId).has(obj.spriteFrameId)))) {
+          throw new Error('对象 ' + obj.id + ' 缺少精灵帧')
+        }
+      }
+      const file = allocateUniquePackPath('maps/', map.id, '.json', usedNormalizedPaths)
+      index.push({ id: map.id, name: map.name, file })
+      rawFiles.set(file, textEncoder.encode(JSON.stringify(output, null, 2) + '\n'))
+    }
+    rawFiles.set('maps/index.json', textEncoder.encode(JSON.stringify(index, null, 2) + '\n'))
+    if (mapSelection.characters.length) {
+      rawFiles.set('characters/index.json', textEncoder.encode(JSON.stringify(mapSelection.characters, null, 2) + '\n'))
+    }
+  }
+
   // Stable ASCII-sorted files list (every file EXCEPT manifest.json)
   const sortedPaths = Array.from(rawFiles.keys()).sort(asciiCompare)
   const manifestFiles = sortedPaths.map(filePath => {
@@ -320,7 +358,9 @@ export async function buildAssetReleasePackPlan(doc, assetBytesById, options = {
     format: RELEASE_PACK_FORMAT,
     name: packName,
     entries: {
-      assets: 'assets/index.json'
+      assets: 'assets/index.json',
+      ...(mapSelection ? { maps: 'maps/index.json' } : {}),
+      ...(mapSelection?.characters.length ? { characters: 'characters/index.json' } : {})
     },
     files: manifestFiles
   }
@@ -343,6 +383,7 @@ export async function buildAssetReleasePackPlan(doc, assetBytesById, options = {
       format: RELEASE_PACK_FORMAT,
       name: packName,
       assetCount: publicAssets.length,
+      mapCount: mapSelection?.maps.length ?? 0,
       fileCount: manifestFiles.length,
       exportedFrameFileCount,
       totalTransparentFrames,
@@ -386,7 +427,7 @@ export async function createAssetReleaseZip(plan, JSZipCtor) {
     ok: true,
     zipBytes,
     size: zipBytes.byteLength,
-    filename: `${safeFileBase}.assets-pack.zip`,
+    filename: `${safeFileBase}.${plan.summary.mapCount ? 'maps' : 'assets'}-pack.zip`,
     summary: plan.summary
   }
 }

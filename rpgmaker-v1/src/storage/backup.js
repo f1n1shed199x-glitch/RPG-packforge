@@ -10,7 +10,8 @@ import {
   sha256Buffer
 } from './repository.js'
 import { valid as validV1 } from '../../model.js'
-import { validateDocument as validateV2 } from '../core/schema.js'
+import { validateDocument as validateV2, sourceRevisions } from '../core/schema.js'
+import { collectDocumentHeldHashes } from '../core/references.js'
 
 export const BACKUP_FORMAT = 'packforge-backup/1'
 export const DEFAULT_MAX_BACKUP_ZIP_BYTES = 64 * 1024 * 1024
@@ -260,12 +261,20 @@ function isExternalOnlySource(src) {
 
 function collectExternalSources(doc) {
   if (!doc || doc.format !== 2 || !Array.isArray(doc.sources)) return []
-  return doc.sources.filter(isExternalOnlySource)
+  return sourceRevisions(doc.sources).filter(isExternalOnlySource)
 }
 
 function collectRequiredObjectRefs(doc) {
   if (!doc || doc.format !== 2) return []
   const refs = []
+  for (const held of collectDocumentHeldHashes(doc)) {
+    if (held.kind !== 'baseline') continue
+    refs.push({
+      kind: held.kind, entityId: held.entityId, entityName: held.label,
+      assetId: held.entityId, assetName: held.label,
+      fields: [held.path.split('/').at(-1)], sha256: held.sha256
+    })
+  }
   if (Array.isArray(doc.assets)) {
     for (const asset of doc.assets) {
       if (!asset || typeof asset !== 'object') continue
@@ -290,7 +299,7 @@ function collectRequiredObjectRefs(doc) {
     }
   }
   if (Array.isArray(doc.sources)) {
-    for (const src of doc.sources) {
+    for (const src of sourceRevisions(doc.sources)) {
       if (!src || typeof src !== 'object' || isExternalOnlySource(src)) continue
       const h = src.hash
       if (typeof h !== 'string' || !SHA256_RE.test(h)) continue
@@ -397,7 +406,7 @@ export async function exportProjectBackup(repo, projectId, options = {}) {
       'MISSING_REFERENCED_OBJECTS',
       formatMissingReportMessage(missingObjects, '禁止导出不完整备份'),
       missingObjects.map(m => ({
-        path: `v${m.rev}.${m.kind === 'source' ? 'sources' : 'assets'}.${m.entityId}.${m.fields[0]}`,
+        path: `v${m.rev}.${m.kind === 'source' ? 'sources' : m.kind === 'baseline' ? 'extensions.baselines' : 'assets'}.${m.entityId}.${m.fields[0]}`,
         reason: m.reason,
         entityId: m.entityId,
         rev: m.rev,
@@ -843,7 +852,7 @@ export async function restoreBackupZip(repo, zipInput, options = {}) {
       'MISSING_REFERENCED_OBJECTS',
       formatMissingReportMessage(inspected.missingObjects, '禁止恢复不完整工程'),
       inspected.missingObjects.map(m => ({
-        path: `v${m.rev}.${m.kind === 'source' ? 'sources' : 'assets'}.${m.entityId}.${m.fields[0]}`,
+        path: `v${m.rev}.${m.kind === 'source' ? 'sources' : m.kind === 'baseline' ? 'extensions.baselines' : 'assets'}.${m.entityId}.${m.fields[0]}`,
         reason: m.reason,
         entityId: m.entityId,
         rev: m.rev,
