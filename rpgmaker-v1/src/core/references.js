@@ -912,3 +912,317 @@ export function findUnusedSpriteSheets({
       : `扫描范围不全，已关闭永久清理：${incompleteReasons.join('；') || '存在未扫描作用域'}`
   }
 }
+
+export const RELEASE_ENTITY_KIND_LABELS = Object.freeze({
+  asset: '素材',
+  map: '地图',
+  character: '人物',
+  event: '事件'
+})
+
+/**
+ * Looks up an entity (`asset` | `map` | `character` | `event`) by immutable ID in a v2 document.
+ */
+export function describeEntityNode(doc, kind, id) {
+  if (!doc || doc.format !== DOCUMENT_FORMAT_V2 || !id) {
+    return { kind, id: String(id ?? ''), name: String(id ?? ''), exists: false, entity: null, trashed: false }
+  }
+  if (kind === 'asset') {
+    const entity = (doc.assets ?? []).find(a => a && a.id === id) || null
+    const trashed = !entity && listTrashedAssets(doc).some(t => t && t.id === id)
+    return { kind, id, name: entity?.name ?? id, exists: Boolean(entity), entity, trashed }
+  }
+  if (kind === 'map') {
+    const entity = (doc.maps ?? []).find(m => m && m.id === id) || null
+    return { kind, id, name: entity?.name ?? id, exists: Boolean(entity), entity, trashed: false }
+  }
+  if (kind === 'character') {
+    const entity = (doc.characters ?? []).find(c => c && c.id === id) || null
+    return { kind, id, name: entity?.name ?? id, exists: Boolean(entity), entity, trashed: false }
+  }
+  if (kind === 'event') {
+    const entity = (doc.events ?? []).find(e => e && e.id === id) || null
+    return { kind, id, name: entity?.title ?? id, exists: Boolean(entity), entity, trashed: false }
+  }
+  return { kind, id: String(id), name: String(id), exists: false, entity: null, trashed: false }
+}
+
+/**
+ * Extracts direct outgoing strong-reference edges from a single v2 entity by immutable ID.
+ * Used by `src/export/plan.js` (R01) to compute transitive closure with visited deduplication
+ * and root-to-missing dependency paths.
+ */
+export function extractDirectStrongRefs(doc, kind, entity, options = {}) {
+  const edges = []
+  if (!doc || doc.format !== DOCUMENT_FORMAT_V2 || !isPlainObject(entity)) return edges
+
+  const includeCharacterAssets = options.includeCharacterAssets !== false
+  const includeScheduleMaps = Boolean(options.includeScheduleMaps)
+  const includeRelatedCharacters = Boolean(options.includeRelatedCharacters)
+
+  if (kind === 'event') {
+    for (const [idx, cid] of (Array.isArray(entity.participants) ? entity.participants : []).entries()) {
+      if (typeof cid === 'string' && cid.trim()) {
+        edges.push({
+          toKind: 'character',
+          toId: cid.trim(),
+          relation: 'event_participant',
+          label: '参与人物',
+          field: `participants[${idx}]`
+        })
+      }
+    }
+    if (typeof entity.mapId === 'string' && entity.mapId.trim()) {
+      edges.push({
+        toKind: 'map',
+        toId: entity.mapId.trim(),
+        relation: 'event_map',
+        label: '发生地图',
+        field: 'mapId'
+      })
+    }
+    if (entity.time?.type === 'relative' && typeof entity.time.anchorId === 'string' && entity.time.anchorId.trim()) {
+      edges.push({
+        toKind: 'event',
+        toId: entity.time.anchorId.trim(),
+        relation: 'event_time_anchor',
+        label: '相对时间锚点',
+        field: 'time.anchorId'
+      })
+    }
+    if (entity.kind === 'planned') {
+      if (entity.trigger?.mode === 'anchored' && typeof entity.trigger.anchorEventId === 'string' && entity.trigger.anchorEventId.trim()) {
+        edges.push({
+          toKind: 'event',
+          toId: entity.trigger.anchorEventId.trim(),
+          relation: 'planned_trigger_anchor',
+          label: '触发锚点事件',
+          field: 'trigger.anchorEventId'
+        })
+      }
+      for (const [idx, cond] of (Array.isArray(entity.trigger?.conditions) ? entity.trigger.conditions : []).entries()) {
+        if (!isPlainObject(cond) || typeof cond.targetId !== 'string' || !cond.targetId.trim()) continue
+        if (cond.kind === 'event_done') {
+          edges.push({
+            toKind: 'event',
+            toId: cond.targetId.trim(),
+            relation: 'planned_condition_event',
+            label: '前置完成事件',
+            field: `trigger.conditions[${idx}].targetId`
+          })
+        } else if (cond.kind === 'affinity') {
+          edges.push({
+            toKind: 'character',
+            toId: cond.targetId.trim(),
+            relation: 'planned_condition_character',
+            label: '条件好感人物',
+            field: `trigger.conditions[${idx}].targetId`
+          })
+        }
+      }
+      if (isPlainObject(entity.foreshadow) && entity.foreshadow.enabled !== false) {
+        if (typeof entity.foreshadow.speakerId === 'string' && entity.foreshadow.speakerId.trim()) {
+          edges.push({
+            toKind: 'character',
+            toId: entity.foreshadow.speakerId.trim(),
+            relation: 'planned_foreshadow_speaker',
+            label: '伏笔说话人',
+            field: 'foreshadow.speakerId'
+          })
+        }
+        if (typeof entity.foreshadow.mapId === 'string' && entity.foreshadow.mapId.trim()) {
+          edges.push({
+            toKind: 'map',
+            toId: entity.foreshadow.mapId.trim(),
+            relation: 'planned_foreshadow_map',
+            label: '伏笔地点地图',
+            field: 'foreshadow.mapId'
+          })
+        }
+      }
+      for (const [idx, ovr] of (Array.isArray(entity.overrides) ? entity.overrides : []).entries()) {
+        if (!isPlainObject(ovr)) continue
+        if (typeof ovr.characterId === 'string' && ovr.characterId.trim()) {
+          edges.push({
+            toKind: 'character',
+            toId: ovr.characterId.trim(),
+            relation: 'planned_override_character',
+            label: '日程覆盖人物',
+            field: `overrides[${idx}].characterId`
+          })
+        }
+        if (typeof ovr.mapId === 'string' && ovr.mapId.trim()) {
+          edges.push({
+            toKind: 'map',
+            toId: ovr.mapId.trim(),
+            relation: 'planned_override_map',
+            label: '日程覆盖地图',
+            field: `overrides[${idx}].mapId`,
+            anchorId: typeof ovr.anchorId === 'string' && ovr.anchorId.trim() ? ovr.anchorId.trim() : null
+          })
+        }
+      }
+      if (isPlainObject(entity.aftermath)) {
+        for (const [idx, aff] of (Array.isArray(entity.aftermath.affinityChanges) ? entity.aftermath.affinityChanges : []).entries()) {
+          if (isPlainObject(aff) && typeof aff.characterId === 'string' && aff.characterId.trim()) {
+            edges.push({
+              toKind: 'character',
+              toId: aff.characterId.trim(),
+              relation: 'planned_aftermath_affinity',
+              label: '事后好感人物',
+              field: `aftermath.affinityChanges[${idx}].characterId`
+            })
+          }
+        }
+        for (const [idx, rel] of (Array.isArray(entity.aftermath.relationshipChanges) ? entity.aftermath.relationshipChanges : []).entries()) {
+          if (!isPlainObject(rel)) continue
+          if (typeof rel.fromId === 'string' && rel.fromId.trim()) {
+            edges.push({
+              toKind: 'character',
+              toId: rel.fromId.trim(),
+              relation: 'planned_aftermath_rel_from',
+              label: '事后关系来源人物',
+              field: `aftermath.relationshipChanges[${idx}].fromId`
+            })
+          }
+          if (typeof rel.targetId === 'string' && rel.targetId.trim()) {
+            edges.push({
+              toKind: 'character',
+              toId: rel.targetId.trim(),
+              relation: 'planned_aftermath_rel_target',
+              label: '事后关系目标人物',
+              field: `aftermath.relationshipChanges[${idx}].targetId`
+            })
+          }
+        }
+      }
+    }
+    return edges
+  }
+
+  if (kind === 'character') {
+    if (includeCharacterAssets) {
+      if (typeof entity.portraitId === 'string' && entity.portraitId.trim()) {
+        edges.push({
+          toKind: 'asset',
+          toId: entity.portraitId.trim(),
+          relation: 'character_portrait',
+          label: '头像立绘',
+          field: 'portraitId'
+        })
+      }
+      if (typeof entity.spriteId === 'string' && entity.spriteId.trim()) {
+        edges.push({
+          toKind: 'asset',
+          toId: entity.spriteId.trim(),
+          relation: 'character_sprite',
+          label: '行走图精灵',
+          field: 'spriteId',
+          spriteDirection: typeof entity.spriteDirection === 'string' && entity.spriteDirection.trim() ? entity.spriteDirection.trim() : null
+        })
+      }
+    }
+    if (includeScheduleMaps) {
+      for (const [idx, item] of (Array.isArray(entity.schedule) ? entity.schedule : []).entries()) {
+        if (isPlainObject(item) && typeof item.mapId === 'string' && item.mapId.trim()) {
+          edges.push({
+            toKind: 'map',
+            toId: item.mapId.trim(),
+            relation: 'character_schedule_map',
+            label: '日程地点地图',
+            field: `schedule[${idx}].mapId`,
+            anchorId: typeof item.anchorId === 'string' && item.anchorId.trim() ? item.anchorId.trim() : null
+          })
+        }
+      }
+    }
+    if (includeRelatedCharacters) {
+      for (const [idx, rel] of (Array.isArray(entity.relationships) ? entity.relationships : []).entries()) {
+        if (isPlainObject(rel) && typeof rel.targetId === 'string' && rel.targetId.trim()) {
+          edges.push({
+            toKind: 'character',
+            toId: rel.targetId.trim(),
+            relation: 'character_relationship',
+            label: '关联人物',
+            field: `relationships[${idx}].targetId`
+          })
+        }
+      }
+    }
+    return edges
+  }
+
+  if (kind === 'map') {
+    const width = Number.isInteger(entity.width) && entity.width > 0 ? entity.width : 1
+    // Aggregate unique (assetId) per map while preserving first cell coordinate and all referenced frameIds
+    const layerAssets = new Map() // assetId -> { layerId, layerName, x, y, frameIds: Set }
+    for (const layer of (Array.isArray(entity.layers) ? entity.layers : [])) {
+      if (!isPlainObject(layer) || !Array.isArray(layer.cells)) continue
+      for (let ci = 0; ci < layer.cells.length; ci++) {
+        const cell = layer.cells[ci]
+        if (!cell || typeof cell.assetId !== 'string' || !cell.assetId.trim()) continue
+        const aid = cell.assetId.trim()
+        if (!layerAssets.has(aid)) {
+          layerAssets.set(aid, {
+            layerId: layer.id ?? 'layer',
+            layerName: layer.name ?? layer.id ?? 'layer',
+            x: ci % width,
+            y: Math.floor(ci / width),
+            frameIds: new Set()
+          })
+        }
+        if (typeof cell.frameId === 'string' && cell.frameId.trim()) {
+          layerAssets.get(aid).frameIds.add(cell.frameId.trim())
+        }
+      }
+    }
+    for (const [aid, info] of layerAssets.entries()) {
+      edges.push({
+        toKind: 'asset',
+        toId: aid,
+        relation: 'map_layer_tileset',
+        label: `图层图集(${info.layerName})`,
+        field: `layers/${info.layerId}/cells(${info.x},${info.y})`,
+        frameIds: [...info.frameIds]
+      })
+    }
+
+    for (const obj of (Array.isArray(entity.objects) ? entity.objects : [])) {
+      if (!isPlainObject(obj)) continue
+      const oid = obj.id ?? 'object'
+      if (typeof obj.spriteAssetId === 'string' && obj.spriteAssetId.trim()) {
+        edges.push({
+          toKind: 'asset',
+          toId: obj.spriteAssetId.trim(),
+          relation: 'map_object_sprite',
+          label: `场景对象贴图(${oid})`,
+          field: `objects/${oid}/spriteAssetId`,
+          frameIds: typeof obj.spriteFrameId === 'string' && obj.spriteFrameId.trim() ? [obj.spriteFrameId.trim()] : []
+        })
+      }
+      if (typeof obj.characterId === 'string' && obj.characterId.trim()) {
+        edges.push({
+          toKind: 'character',
+          toId: obj.characterId.trim(),
+          relation: 'map_object_character',
+          label: `场景人物(${oid})`,
+          field: `objects/${oid}/characterId`
+        })
+      }
+      if (obj.kind === 'door' && typeof obj.targetMapId === 'string' && obj.targetMapId.trim()) {
+        edges.push({
+          toKind: 'map',
+          toId: obj.targetMapId.trim(),
+          relation: 'map_door',
+          label: `传送门(${oid})`,
+          field: `objects/${oid}/targetMapId`,
+          doorObject: obj
+        })
+      }
+    }
+    return edges
+  }
+
+  return edges
+}
+

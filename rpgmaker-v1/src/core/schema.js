@@ -1,5 +1,6 @@
 // Engineering document v2 schema & pure validator (Node + Browser ESM)
 import { scheduleIssues, DIRECTIONS } from '../characters/schedule.js'
+import { timelineEventIssues } from '../timeline/events.js'
 
 export const DOCUMENT_FORMAT_V2 = 2
 export const MAX_PROJECT_JSON_BYTES = 32 * 1024 * 1024
@@ -387,6 +388,9 @@ export function validateDocument(doc) {
     }
     if (evt.mapId !== undefined && evt.mapId !== null && !mapBounds.has(evt.mapId)) {
       add(`${p}.mapId`, 'missing_map_reference', eid)
+    }
+    for (const issue of timelineEventIssues(evt, p)) {
+      add(issue.path, issue.reason, eid)
     }
   })
 

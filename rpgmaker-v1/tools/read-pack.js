@@ -634,13 +634,17 @@ export async function readAndVerifyPack(zipInput, options = {}) {
   // 4) Validate declared entries & inspect assets/PNGs/frames
   const counts = { assets: 0, maps: 0, characters: 0, events: 0 }
   const assetReports = []
+  const assetReportById = new Map()
+  const characterReports = []
   const mapReports = []
+  const eventReports = []
   const previews = new Map()
   const atlases = new Map()
   const assetIdSet = new Set()
   const assetFramesByAsset = new Map()
   const characterIdSet = new Set()
   const mapBoundsById = new Map()
+  const mapAnchorsById = new Map()
 
   if (manifest.entries.assets !== undefined) {
     const idxPath = manifest.entries.assets
@@ -772,7 +776,7 @@ export async function readAndVerifyPack(zipInput, options = {}) {
 
       assetFramesByAsset.set(a.id, frameIdSet)
       if (options.render) atlases.set(a.id, { ...decoded, frames: new Map(a.frames.map(f => [f.id, f])) })
-      assetReports.push({
+      const assetReport = {
         id: a.id,
         name: a.name,
         kind: a.kind ?? 'other',
@@ -788,7 +792,9 @@ export async function readAndVerifyPack(zipInput, options = {}) {
         durationsMs,
         animation: a.animation ?? null,
         frames: frameReports
-      })
+      }
+      assetReportById.set(a.id, assetReport)
+      assetReports.push(assetReport)
     }
   }
 
@@ -804,13 +810,61 @@ export async function readAndVerifyPack(zipInput, options = {}) {
       if (!ch || typeof ch !== 'object' || typeof ch.id !== 'string' || !ch.id.trim()) {
         throw new PackReadError('INVALID_CHARACTER', '人物记录缺少有效 id', cPath)
       }
+      if (characterIdSet.has(ch.id)) {
+        throw new PackReadError('DUPLICATE_CHARACTER_ID', `人物索引存在重复 ID: ${ch.id}`, `${cPath}#${ch.id}`)
+      }
+      if (typeof ch.name !== 'string' || !ch.name.trim()) {
+        throw new PackReadError('INVALID_CHARACTER', `人物 ${ch.id} 缺少有效姓名`, `${cPath}#${ch.id}`)
+      }
       characterIdSet.add(ch.id)
-      if (ch.portraitId && !assetIdSet.has(ch.portraitId)) {
-        throw new PackReadError('DANGLING_REF', `人物 ${ch.id} 引用不存在的立绘: ${ch.portraitId}`, `${cPath}#${ch.id}`)
+      let portrait = null
+      if (ch.portraitId) {
+        const pAsset = assetReportById.get(ch.portraitId)
+        if (!pAsset) {
+          throw new PackReadError('DANGLING_REF', `人物 ${ch.id} 引用不存在的立绘: ${ch.portraitId}`, `${cPath}#${ch.id}`)
+        }
+        portrait = {
+          id: pAsset.id,
+          name: pAsset.name,
+          file: pAsset.file,
+          width: pAsset.width,
+          height: pAsset.height,
+          sha256: pAsset.sha256,
+          topLeftRgba: pAsset.topLeftRgba
+        }
       }
-      if (ch.spriteId && !assetIdSet.has(ch.spriteId)) {
-        throw new PackReadError('DANGLING_REF', `人物 ${ch.id} 引用不存在的精灵: ${ch.spriteId}`, `${cPath}#${ch.id}`)
+      let sprite = null
+      if (ch.spriteId) {
+        const sAsset = assetReportById.get(ch.spriteId)
+        if (!sAsset) {
+          throw new PackReadError('DANGLING_REF', `人物 ${ch.id} 引用不存在的精灵: ${ch.spriteId}`, `${cPath}#${ch.id}`)
+        }
+        sprite = {
+          id: sAsset.id,
+          name: sAsset.name,
+          file: sAsset.file,
+          width: sAsset.width,
+          height: sAsset.height,
+          sha256: sAsset.sha256,
+          topLeftRgba: sAsset.topLeftRgba,
+          frameCount: sAsset.frameCount,
+          directions: sAsset.animation?.directions ?? [],
+          spriteDirection: ch.spriteDirection ?? null
+        }
       }
+      characterReports.push({
+        id: ch.id,
+        name: ch.name,
+        title: ch.title ?? null,
+        role: ch.role ?? null,
+        aliases: Array.isArray(ch.aliases) ? ch.aliases : [],
+        bio: ch.bio ?? null,
+        hasHiddenSecret: typeof ch.hiddenSecret === 'string' && ch.hiddenSecret.length > 0,
+        portrait,
+        sprite,
+        relationshipCount: Array.isArray(ch.relationships) ? ch.relationships.length : 0,
+        scheduleCount: Array.isArray(ch.schedule) ? ch.schedule.length : 0
+      })
     }
   }
 
@@ -836,6 +890,12 @@ export async function readAndVerifyPack(zipInput, options = {}) {
       }
       if (mi.id !== mObj.id || loadedMaps.has(mi.id)) throw new PackReadError('INVALID_MAP_INDEX', '地图 ID 重复或与索引不符', mi.file)
       mapBoundsById.set(mi.id, { width: mObj.width, height: mObj.height })
+      const anchorIds = new Set(
+        (Array.isArray(mObj.objects) ? mObj.objects : [])
+          .filter(o => o && o.kind === 'anchor' && typeof o.id === 'string')
+          .map(o => o.id)
+      )
+      mapAnchorsById.set(mi.id, anchorIds)
       loadedMaps.set(mi.id, { file: mi.file, data: mObj })
     }
 
@@ -857,7 +917,7 @@ export async function readAndVerifyPack(zipInput, options = {}) {
 
   }
 
-  // Optional events/index.json verification
+  // Optional events/index.json verification (standalone T03 + Section E checks)
   if (manifest.entries.events !== undefined) {
     const ePath = manifest.entries.events
     const eEntry = declaredFileMap.get(ePath)
@@ -865,17 +925,176 @@ export async function readAndVerifyPack(zipInput, options = {}) {
     const eventsArr = parseUtf8JsonNoBom(eEntry.buffer, ePath)
     if (!Array.isArray(eventsArr)) throw new PackReadError('INVALID_INDEX', `${ePath} 必须是数组`, ePath)
     counts.events = eventsArr.length
+
+    const FORBIDDEN_SCRIPT_KEYS = new Set([
+      'script', 'code', 'eval', 'js', 'javascript', 'expr', 'expression', 'fn', 'func', 'handler', 'onTrigger', 'customScript', 'rawScript'
+    ])
+    const checkNoScripts = (val, at) => {
+      if (!val || typeof val !== 'object') return
+      if (Array.isArray(val)) {
+        val.forEach((x, idx) => checkNoScripts(x, `${at}[${idx}]`))
+        return
+      }
+      for (const [k, v] of Object.entries(val)) {
+        if (FORBIDDEN_SCRIPT_KEYS.has(k)) {
+          throw new PackReadError('SCRIPT_FORBIDDEN', `事件包含禁止的脚本字段: ${k}`, at)
+        }
+        if ((k === 'kind' || k === 'mode' || k === 'type') && typeof v === 'string' && /^(?:script|js|javascript|eval|code)$/i.test(v.trim())) {
+          throw new PackReadError('SCRIPT_FORBIDDEN', `事件包含禁止的脚本类型: ${k}=${v}`, at)
+        }
+        if (v && typeof v === 'object') checkNoScripts(v, `${at}.${k}`)
+      }
+    }
+
+    const eventById = new Map()
     for (const ev of eventsArr) {
-      if (Array.isArray(ev?.participants)) {
+      if (!ev || typeof ev !== 'object' || typeof ev.id !== 'string' || !ev.id.trim()) {
+        throw new PackReadError('INVALID_EVENT', '事件记录缺少有效 id', ePath)
+      }
+      if (eventById.has(ev.id)) {
+        throw new PackReadError('DUPLICATE_EVENT_ID', `事件索引存在重复 ID: ${ev.id}`, `${ePath}#${ev.id}`)
+      }
+      if (typeof ev.title !== 'string' || !ev.title.trim()) {
+        throw new PackReadError('INVALID_EVENT', `事件 ${ev.id} 缺少有效标题`, `${ePath}#${ev.id}`)
+      }
+      if (ev.kind !== 'history' && ev.kind !== 'planned') {
+        throw new PackReadError('INVALID_EVENT', `事件 ${ev.id} 的 kind 无效: ${String(ev.kind)}`, `${ePath}#${ev.id}`)
+      }
+      checkNoScripts(ev, `${ePath}#${ev.id}`)
+      eventById.set(ev.id, ev)
+    }
+
+    for (const ev of eventsArr) {
+      const at = `${ePath}#${ev.id}`
+      if (ev.kind === 'history' && ev.trigger !== undefined && ev.trigger !== null) {
+        throw new PackReadError('HISTORY_HAS_TRIGGER', `史实事件 ${ev.id} 禁止包含触发器`, at)
+      }
+      if (Array.isArray(ev.participants)) {
         for (const pid of ev.participants) {
           if (!characterIdSet.has(pid)) {
-            throw new PackReadError('DANGLING_REF', `事件 ${ev.id} 引用不存在的人物: ${pid}`, `${ePath}#${ev.id}`)
+            throw new PackReadError('DANGLING_REF', `事件 ${ev.id} 引用不存在的人物: ${pid}`, at)
           }
         }
       }
-      if (ev?.mapId && !mapBoundsById.has(ev.mapId)) {
-        throw new PackReadError('DANGLING_REF', `事件 ${ev.id} 引用不存在的地图: ${ev.mapId}`, `${ePath}#${ev.id}`)
+      if (ev.mapId && !mapBoundsById.has(ev.mapId)) {
+        throw new PackReadError('DANGLING_REF', `事件 ${ev.id} 引用不存在的地图: ${ev.mapId}`, at)
       }
+      if (ev.time?.type === 'relative' && ev.time.anchorId) {
+        if (!eventById.has(ev.time.anchorId)) {
+          throw new PackReadError('INVALID_ANCHOR', `事件 ${ev.id} 的时间锚点不存在: ${ev.time.anchorId}`, at)
+        }
+        // Check anchor cycle with visited set
+        const visited = new Set([ev.id])
+        let cur = ev.time.anchorId
+        while (cur) {
+          if (visited.has(cur)) {
+            throw new PackReadError('INVALID_ANCHOR', `事件 ${ev.id} 存在时间锚点循环引用`, at)
+          }
+          visited.add(cur)
+          const nextEv = eventById.get(cur)
+          cur = nextEv?.time?.type === 'relative' ? nextEv.time.anchorId : null
+        }
+      }
+      for (const cid of Array.isArray(ev.causes) ? ev.causes : []) {
+        if (!eventById.has(cid)) {
+          throw new PackReadError('DANGLING_REF', `事件 ${ev.id} 的前因事件不存在: ${cid}`, at)
+        }
+      }
+      for (const eid of Array.isArray(ev.effects) ? ev.effects : []) {
+        if (!eventById.has(eid)) {
+          throw new PackReadError('DANGLING_REF', `事件 ${ev.id} 的后果事件不存在: ${eid}`, at)
+        }
+      }
+      if (ev.kind === 'planned') {
+        if (ev.sourceHistoryId && !eventById.has(ev.sourceHistoryId)) {
+          throw new PackReadError('DANGLING_REF', `剧情事件 ${ev.id} 引用的源史实不存在: ${ev.sourceHistoryId}`, at)
+        }
+        if (ev.trigger) {
+          const tr = ev.trigger
+          if (tr.mode === 'fixed_day' && (!Number.isInteger(tr.day) || tr.day <= 0)) {
+            throw new PackReadError('INVALID_TRIGGER', `剧情事件 ${ev.id} 固定日无效`, at)
+          }
+          if (tr.mode === 'recurring' && (!Number.isInteger(tr.intervalDays) || tr.intervalDays <= 0)) {
+            throw new PackReadError('INVALID_PERIOD_ZERO', `剧情事件 ${ev.id} 周期必须大于 0`, at)
+          }
+          if (tr.mode === 'anchored') {
+            if (!tr.anchorEventId || tr.anchorEventId === ev.id || !eventById.has(tr.anchorEventId)) {
+              throw new PackReadError('INVALID_ANCHOR', `剧情事件 ${ev.id} 的触发锚点无效: ${String(tr.anchorEventId)}`, at)
+            }
+          }
+          for (const cond of Array.isArray(tr.conditions) ? tr.conditions : []) {
+            if (cond.kind === 'affinity' && (!cond.targetId || !characterIdSet.has(cond.targetId))) {
+              throw new PackReadError('DANGLING_REF', `剧情事件 ${ev.id} 的好感条件引用悬空角色: ${String(cond.targetId)}`, at)
+            }
+            if (cond.kind === 'event_done' && (!cond.targetId || !eventById.has(cond.targetId))) {
+              throw new PackReadError('INVALID_ANCHOR', `剧情事件 ${ev.id} 的前置事件条件无效: ${String(cond.targetId)}`, at)
+            }
+            if (cond.kind === 'location' && (!cond.targetId || !mapBoundsById.has(cond.targetId))) {
+              throw new PackReadError('DANGLING_REF', `剧情事件 ${ev.id} 的地点条件引用不存在地图: ${String(cond.targetId)}`, at)
+            }
+          }
+        }
+        if (ev.foreshadow?.speakerId && !characterIdSet.has(ev.foreshadow.speakerId)) {
+          throw new PackReadError('DANGLING_REF', `剧情事件 ${ev.id} 伏笔发言人不存在: ${ev.foreshadow.speakerId}`, at)
+        }
+        if (ev.foreshadow?.mapId && !mapBoundsById.has(ev.foreshadow.mapId)) {
+          throw new PackReadError('DANGLING_REF', `剧情事件 ${ev.id} 伏笔地图不存在: ${ev.foreshadow.mapId}`, at)
+        }
+        for (const ovr of Array.isArray(ev.overrides) ? ev.overrides : []) {
+          if (!characterIdSet.has(ovr.characterId)) {
+            throw new PackReadError('DANGLING_REF', `剧情事件 ${ev.id} 日程覆盖引用悬空角色: ${ovr.characterId}`, at)
+          }
+          if (!mapBoundsById.has(ovr.mapId)) {
+            throw new PackReadError('DANGLING_REF', `剧情事件 ${ev.id} 日程覆盖引用不存在地图: ${ovr.mapId}`, at)
+          }
+          if (!mapAnchorsById.get(ovr.mapId)?.has(ovr.anchorId)) {
+            throw new PackReadError('INVALID_ANCHOR', `剧情事件 ${ev.id} 日程覆盖引用无效地图锚点: ${ovr.anchorId}`, at)
+          }
+        }
+        if (ev.aftermath && typeof ev.aftermath === 'object') {
+          for (const aff of Array.isArray(ev.aftermath.affinityChanges) ? ev.aftermath.affinityChanges : []) {
+            if (!characterIdSet.has(aff.characterId)) {
+              throw new PackReadError('DANGLING_REF', `剧情事件 ${ev.id} 事后好感影响引用悬空角色: ${aff.characterId}`, at)
+            }
+          }
+          for (const rel of Array.isArray(ev.aftermath.relationshipChanges) ? ev.aftermath.relationshipChanges : []) {
+            if (!characterIdSet.has(rel.fromId) || !characterIdSet.has(rel.targetId)) {
+              throw new PackReadError('DANGLING_REF', `剧情事件 ${ev.id} 事后关系影响引用悬空角色`, at)
+            }
+          }
+          for (const uid of Array.isArray(ev.aftermath.unlockEventIds) ? ev.aftermath.unlockEventIds : []) {
+            if (!eventById.has(uid)) {
+              throw new PackReadError('INVALID_ANCHOR', `剧情事件 ${ev.id} 事后解锁事件不存在: ${uid}`, at)
+            }
+          }
+        }
+      }
+
+      eventReports.push({
+        id: ev.id,
+        title: ev.title,
+        kind: ev.kind,
+        time: ev.time ?? null,
+        hasTrigger: ev.trigger !== undefined && ev.trigger !== null,
+        sourceHistoryId: ev.sourceHistoryId ?? null,
+        participants: Array.isArray(ev.participants) ? ev.participants : [],
+        mapId: ev.mapId ?? null,
+        causes: Array.isArray(ev.causes) ? ev.causes : [],
+        effects: Array.isArray(ev.effects) ? ev.effects : [],
+        trigger: ev.trigger ?? null,
+        foreshadow: ev.foreshadow ?? null,
+        announcement: ev.announcement ?? null,
+        overrides: Array.isArray(ev.overrides) ? ev.overrides : [],
+        aftermath: ev.aftermath ?? null
+      })
+    }
+  }
+
+  let selectedCharacter = null
+  if (options.characterId !== undefined && options.characterId !== null) {
+    selectedCharacter = characterReports.find(c => c.id === options.characterId) || null
+    if (!selectedCharacter) {
+      throw new PackReadError('CHARACTER_NOT_FOUND', `包内找不到指定人物 ID: ${options.characterId}`, `characters#${options.characterId}`)
     }
   }
 
@@ -888,7 +1107,10 @@ export async function readAndVerifyPack(zipInput, options = {}) {
     manifestFiles: manifest.files,
     counts,
     assets: assetReports,
-    maps: mapReports
+    characters: characterReports,
+    ...(selectedCharacter ? { selectedCharacter } : {}),
+    maps: mapReports,
+    events: eventReports
   }
 
   // 5) Extract files ONLY AFTER every check above succeeded
@@ -929,6 +1151,7 @@ function parseCliArgs(argv) {
   let zipPath = null
   let outDir = null
   let reportPath = null
+  let characterId = null
   let jsonMode = false
   let render = false
 
@@ -940,6 +1163,9 @@ function parseCliArgs(argv) {
     } else if (arg === '--report') {
       reportPath = argv[++i]
       if (!reportPath) throw new PackReadError('CLI_ARGS', '--report 缺少输出路径参数', '--report')
+    } else if (arg === '--character') {
+      characterId = argv[++i]
+      if (!characterId) throw new PackReadError('CLI_ARGS', '--character 缺少人物 ID 参数', '--character')
     } else if (arg === '--render') {
       render = true
     } else if (arg === '--json') {
@@ -951,9 +1177,9 @@ function parseCliArgs(argv) {
     }
   }
   if (!zipPath) {
-    throw new PackReadError('CLI_ARGS', '用法: node tools/read-pack.js <zip路径> [--out <空目录>] [--render] [--report <报告.json>] [--json]', '$')
+    throw new PackReadError('CLI_ARGS', '用法: node tools/read-pack.js <zip路径> [--out <空目录>] [--character <人物ID>] [--render] [--report <报告.json>] [--json]', '$')
   }
-  return { zipPath, outDir, reportPath, jsonMode, render }
+  return { zipPath, outDir, reportPath, characterId, jsonMode, render }
 }
 
 async function runCli() {
@@ -962,6 +1188,7 @@ async function runCli() {
     const report = await readAndVerifyPack(args.zipPath, {
       outDir: args.outDir,
       reportPath: args.reportPath,
+      characterId: args.characterId,
       render: args.render
     })
     if (args.jsonMode) {
@@ -975,6 +1202,19 @@ async function runCli() {
         lines.push(
           `- ${a.id} (${a.name}) -> ${a.file} | ${a.width}x${a.height} | sha256=${a.sha256.slice(0, 12)} | frames=${a.frameCount} | transparent=${a.transparentFrameCount} [${a.transparentFrameIds.join(',')}] | durations=[${a.durationsMs.join(',')}]`
         )
+      }
+      const charsToPrint = report.selectedCharacter ? [report.selectedCharacter] : report.characters
+      for (const ch of charsToPrint) {
+        const pInfo = ch.portrait ? `${ch.portrait.file} (${ch.portrait.width}x${ch.portrait.height})` : '无'
+        const sInfo = ch.sprite ? `${ch.sprite.file} (${ch.sprite.width}x${ch.sprite.height}, ${ch.sprite.frameCount}帧)` : '无'
+        const rolePart = ch.role ? ` · ${ch.role}` : ''
+        lines.push(`- [人物] ${ch.id} (${ch.name}${rolePart}) | 头像=${pInfo} | 行走图=${sInfo}`)
+      }
+      for (const ev of report.events ?? []) {
+        const trigInfo = ev.kind === 'history' ? '无触发器' : (ev.trigger?.mode ?? '未配置')
+        const relInfo = `前因=[${ev.causes.join(',')}] 后果=[${ev.effects.join(',')}]`
+        const afInfo = ev.aftermath ? `事后影响=${JSON.stringify(ev.aftermath)}` : '无事后影响'
+        lines.push(`- [事件/${ev.kind}] ${ev.id} (${ev.title}) | 触发=${trigInfo} | ${relInfo} | ${afInfo}`)
       }
       if (report.extractedTo) lines.push(`已安全解包至: ${report.extractedTo}`)
       if (report.reportWrittenTo) lines.push(`像素报告已写入: ${report.reportWrittenTo}`)

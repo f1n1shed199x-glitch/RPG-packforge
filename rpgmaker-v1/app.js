@@ -139,6 +139,12 @@ import { createTiledPanel } from './src/io/tiled-panel.js'
 import { createScanPanel } from './src/io/xnb/panel.js'
 import { createSourcePanel } from './src/text/panel.js'
 import { createCardPanel } from './src/characters/panel.js'
+import { createCharacterPackPanel } from './src/characters/pack-panel.js'
+import { createEvidenceReader } from './src/characters/evidence.js'
+import { createTimelinePanel } from './src/timeline/panel.js'
+import { createTimelineReleasePanel } from './src/timeline/release-panel.js'
+import { createReleaseWizardPanel } from './src/export/wizard-panel.js'
+import { getMapEvents } from './src/timeline/index.js'
 import { buildTiledPlan, createTiledZip } from './src/io/tiled-write.js'
 import { mapDependencies } from './src/export/maps.js'
 import { assertResolvedSheets } from './src/io/xnb/resolve.js'
@@ -224,12 +230,54 @@ const tiled = createTiledPanel({
     hint('已导入 Tiled 地图和图集，请保存工程')
   }
 })
+let cancelImpactDialog = () => {}
+function confirmImpactDialog({ title, summary, lines = [], confirmText = '确认执行' }) {
+  cancelImpactDialog()
+  return new Promise(resolve => {
+    const dlg = $('impactConfirmDialog')
+    if (!dlg) { resolve(true); return }
+    $('impactConfirmTitle').textContent = title || '确认影响清单'
+    $('impactConfirmSummary').textContent = summary || ''
+    const listEl = $('impactConfirmList')
+    listEl.replaceChildren()
+    for (const line of lines) {
+      const li = document.createElement('li')
+      li.textContent = line
+      listEl.append(li)
+    }
+    $('impactConfirmOk').textContent = confirmText || '确认执行'
+    let settled = false
+    const finish = ok => {
+      if (settled) return
+      settled = true
+      $('impactConfirmOk').onclick = null
+      $('impactConfirmCancel').onclick = null
+      dlg.oncancel = null
+      cancelImpactDialog = () => {}
+      if (dlg.open) dlg.close()
+      resolve(ok)
+    }
+    cancelImpactDialog = () => finish(false)
+    $('impactConfirmOk').onclick = () => finish(true)
+    $('impactConfirmCancel').onclick = () => finish(false)
+    dlg.oncancel = e => { e.preventDefault(); finish(false) }
+    dlg.showModal()
+  })
+}
+const mapEvidenceReader = createEvidenceReader(session, () => Boolean(isV2() && session.state.projectId))
+
 const cardPanel = createCardPanel({
   session,
   apply(next) {
     record(currentDoc(), next)
     render()
-  }
+  },
+  onOpenEvent(eventId) {
+    cardPanel.close()
+    timelinePanel.open({ eventId, resetFilters: true })
+  },
+  confirmImpact: confirmImpactDialog,
+  onStatus: text => say(text)
 })
 const sourcePanel = createSourcePanel({
   session,
@@ -279,6 +327,78 @@ let player = null
 let tool = { kind: 'tile', tile: 1 }
 let stroke = null
 const activeExportJobs = new Map()
+const charPackPanel = createCharacterPackPanel({
+  session,
+  activeExportJobs,
+  download: (blob, filename) => download(blob, filename),
+  onStatus: text => say(text),
+  onHint: text => hint(text),
+  openCardDialog: () => $('cardOpen')?.click(),
+  getJSZip: () => JSZip
+})
+if ($('charPackOpen')) $('charPackOpen').onclick = () => charPackPanel.open()
+if ($('cardExportPackBtn')) {
+  $('cardExportPackBtn').onclick = () => {
+    cardPanel.close()
+    charPackPanel.open()
+  }
+}
+if ($('sourceToCardBtn')) {
+  $('sourceToCardBtn').onclick = () => {
+    sourcePanel.close()
+    $('cardOpen')?.click()
+  }
+}
+const timelineReleasePanel = createTimelineReleasePanel({
+  session,
+  activeExportJobs,
+  download: (blob, filename) => download(blob, filename),
+  onStatus: text => say(text),
+  onHint: text => hint(text),
+  getJSZip: () => JSZip
+})
+const releaseWizardPanel = createReleaseWizardPanel({
+  session,
+  activeExportJobs,
+  download: (blob, filename) => download(blob, filename),
+  onStatus: text => say(text),
+  onHint: text => hint(text),
+  getJSZip: () => JSZip
+})
+if ($('releaseWizardOpenBtn')) {
+  $('releaseWizardOpenBtn').onclick = () => releaseWizardPanel.open()
+}
+const timelinePanel = createTimelinePanel({
+  session,
+  apply(next) {
+    record(currentDoc(), next)
+    render()
+  },
+  onStatus: text => say(text),
+  onOpenCharacter(characterId) {
+    timelinePanel.close()
+    cardPanel.open(characterId)
+  },
+  onFocusMap(mapId) {
+    timelinePanel.close()
+    selectedMapId = mapId
+    selectedLayerId = null
+    render()
+    const targetMap = getActiveV2Map(currentDoc())
+    if (targetMap) hint(`已定位至关联地图「${targetMap.name}」`)
+  },
+  onOpenRelease() {
+    timelineReleasePanel.open()
+  },
+  confirmImpact: confirmImpactDialog
+})
+if ($('timelineOpen')) $('timelineOpen').onclick = () => timelinePanel.open()
+if ($('sourceToTimelineBtn')) {
+  $('sourceToTimelineBtn').onclick = () => {
+    sourcePanel.close()
+    timelinePanel.open()
+  }
+}
 
 // M02: v2 viewport & project-scoped render caches (strictly UI state, never mutates map data)
 let v2Viewport = createViewport({ zoom: 1, panX: 0, panY: 0, showGrid: true })
@@ -637,6 +757,22 @@ function updateControls() {
 
   $('cardOpen').hidden = !isV2()
   $('cardOpen').disabled = inPlay || switching || !session.state.projectId || snap.saveInFlight || !currentDoc().characters?.length
+  if ($('charPackOpen')) {
+    $('charPackOpen').hidden = !isV2()
+    $('charPackOpen').disabled = inPlay || switching || !session.state.projectId || snap.saveInFlight || !currentDoc().characters?.length
+  }
+  if ($('sourceToCardBtn')) {
+    $('sourceToCardBtn').hidden = !currentDoc().characters?.length
+  }
+  if ($('timelineOpen')) {
+    $('timelineOpen').hidden = !isV2()
+    $('timelineOpen').disabled = inPlay || switching || !session.state.projectId || snap.saveInFlight
+  }
+  if ($('releaseWizardOpenBtn')) {
+    $('releaseWizardOpenBtn').hidden = !isV2()
+    $('releaseWizardOpenBtn').disabled = inPlay || switching || !session.state.projectId || snap.saveInFlight
+  }
+  releaseWizardPanel.notifyEditorStateChanged()
   $('sourceOpen').hidden = !isV2()
   $('sourceOpen').disabled = inPlay || switching || !session.state.projectId || snap.saveInFlight
   $('scanOpen').hidden = !isV2()
@@ -1191,6 +1327,12 @@ async function openLoadedProject(result) {
   scanner.reset()
   sourcePanel.close()
   cardPanel.close()
+  charPackPanel.close()
+  timelinePanel.close()
+  timelineReleasePanel.close()
+  releaseWizardPanel.resetForProjectSwitch()
+  mapEvidenceReader.close()
+  cancelImpactDialog()
   tiled.reset()
   baselines.reset()
   scene.reset()
@@ -1214,6 +1356,7 @@ async function openLoadedProject(result) {
   if ($('libSearch')) $('libSearch').value = ''
   if ($('libFilterKind')) $('libFilterKind').value = 'all'
   const snap = session.openProject(result)
+  charPackPanel.captureBaselineIfNeeded(snap.projectId, currentDoc())
   if (snap.projectId && !Array.from($('projects').options).some(o => o.value === snap.projectId)) {
     $('projects').append(new Option(currentDoc()?.name || snap.projectId, snap.projectId))
   }
@@ -1326,6 +1469,12 @@ async function runProjectTransition(actionLabel, fn) {
   scanner.reset()
   sourcePanel.close()
   cardPanel.close()
+  charPackPanel.close()
+  timelinePanel.close()
+  timelineReleasePanel.close()
+  releaseWizardPanel.resetForProjectSwitch()
+  mapEvidenceReader.close()
+  cancelImpactDialog()
   tiled.reset()
   switching = true
   updateControls()
@@ -5216,6 +5365,70 @@ function closeAllMapDialogs() {
   }
 }
 
+function renderMapEventsSidebar(doc, activeMap) {
+  const listEl = $('mapEventsList')
+  const countEl = $('mapEventsCount')
+  if (!listEl) return
+  listEl.replaceChildren()
+  if (!activeMap || !doc || doc.format !== 2) {
+    if (countEl) countEl.textContent = '0'
+    return
+  }
+  const items = getMapEvents(doc, activeMap.id)
+  if (countEl) countEl.textContent = String(items.length)
+  if (!items.length) {
+    const empty = document.createElement('p')
+    empty.className = 't01-muted'
+    empty.textContent = '当前地图暂无关联年表事件'
+    listEl.append(empty)
+    return
+  }
+  for (const item of items) {
+    const evt = item.event
+    const card = document.createElement('div')
+    card.className = 't02-map-event-card'
+    card.dataset.eventId = evt.id
+
+    const titleBtn = document.createElement('button')
+    titleBtn.type = 'button'
+    titleBtn.className = 't02-link-chip t02-link-event'
+    titleBtn.dataset.jumpEventId = evt.id
+    titleBtn.textContent = evt.title
+    titleBtn.onclick = () => timelinePanel.open({ eventId: evt.id, resetFilters: true })
+    card.append(titleBtn)
+
+    const meta = document.createElement('div')
+    meta.className = 't01-meta'
+    meta.textContent = `${item.displayText} · 原文：${item.raw}`
+    card.append(meta)
+
+    const bar = document.createElement('div')
+    bar.className = 't02-links-bar'
+    for (const pid of evt.participants ?? []) {
+      const ch = doc.characters.find(c => c.id === pid)
+      const chBtn = document.createElement('button')
+      chBtn.type = 'button'
+      chBtn.className = 't02-link-chip t02-link-char'
+      chBtn.dataset.jumpCharacterId = pid
+      chBtn.textContent = `人物：${ch?.name ?? pid}`
+      chBtn.onclick = () => cardPanel.open(pid)
+      bar.append(chBtn)
+    }
+    for (let i = 0; i < (evt.evidence?.length ?? 0); i++) {
+      const ref = evt.evidence[i]
+      const srcBtn = document.createElement('button')
+      srcBtn.type = 'button'
+      srcBtn.className = 't02-link-chip t02-link-source'
+      srcBtn.dataset.evidenceIndex = String(i)
+      srcBtn.textContent = `回原文 [${ref.start}, ${ref.end})`
+      srcBtn.onclick = () => mapEvidenceReader.open(ref)
+      bar.append(srcBtn)
+    }
+    if (bar.childElementCount > 0) card.append(bar)
+    listEl.append(card)
+  }
+}
+
 function renderMapWorkbench() {
   mapTools.cancel()
   const section = $('mapWorkbenchSection')
@@ -5257,6 +5470,7 @@ function renderMapWorkbench() {
   mapTools.refresh()
   scene.refresh()
   baselines.refresh()
+  renderMapEventsSidebar(doc, activeMap)
   if (!activeMap) {
     selectedLayerId = null
     if ($('v2LayerCount')) $('v2LayerCount').textContent = '0'

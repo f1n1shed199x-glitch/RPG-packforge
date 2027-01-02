@@ -2,6 +2,7 @@ import { fetchProjectAssetBytes, uploadProjectObjects } from '../assets/library.
 import { decodeSource, prepareSource, saveSource, MAX_SOURCE_BYTES } from './source.js'
 import { previewCandidates } from './candidates.js'
 import { showRegistry } from './registry-panel.js'
+import { openExtractionJobPanel } from './jobs-panel.js'
 
 export function createSourcePanel({ session, apply }) {
   const $ = id => document.getElementById(id)
@@ -14,9 +15,17 @@ export function createSourcePanel({ session, apply }) {
   const status = $('sourceStatus')
   const segment = $('sourceSegment')
   const done = $('sourceDone')
-  let job, pending, current, text
+  let job, pending, current, text, jobPanel
+
+  function clearJobPanel() {
+    if (jobPanel) {
+      jobPanel.dispose()
+      jobPanel = null
+    }
+  }
 
   function reset() {
+    clearJobPanel()
     if (job) session.cancelJob(job.token)
     job = pending = current = text = null
     input.value = ''
@@ -52,6 +61,7 @@ export function createSourcePanel({ session, apply }) {
     done.checked = part.done
     done.disabled = current.revision !== selected()?.revision || Boolean(pending)
     $('candidateOpen').hidden = Boolean(pending)
+    if ($('aiExtractOpen')) $('aiExtractOpen').hidden = Boolean(pending)
     $('registryOpen').hidden = Boolean(pending) || (!session.state.doc.characters.length &&
       !current.candidates?.some(c => c.kind === 'character'))
     $('sourceProgress').textContent = current.segments.filter(p => p.done).length + ' / ' + current.segments.length
@@ -145,6 +155,7 @@ export function createSourcePanel({ session, apply }) {
   revision.onchange = read
   segment.onchange = display
   $('registryOpen').onclick = () => {
+    clearJobPanel()
     const task = job
     if (!task || !active(task) || pending) return
     const source = current?.revision === selected()?.revision ? current : null
@@ -165,6 +176,7 @@ export function createSourcePanel({ session, apply }) {
     })
   }
   $('candidateOpen').onclick = () => {
+    clearJobPanel()
     const task = job
     if (!task || !active(task) || pending) return
     const panel = $('candidatePreview')
@@ -184,8 +196,42 @@ export function createSourcePanel({ session, apply }) {
     })
     $('candidateSave').disabled ||= current.revision !== selected()?.revision
   }
+  if ($('aiExtractOpen')) {
+    $('aiExtractOpen').onclick = () => {
+      clearJobPanel()
+      const task = job
+      if (!task || !active(task) || pending || !current) return
+      if (current.revision !== selected()?.revision) {
+        status.textContent = '仅支持对最新修订执行两阶段提取'
+        return
+      }
+      const panel = $('candidatePreview')
+      jobPanel = openExtractionJobPanel({
+        container: panel,
+        session,
+        source: current,
+        text,
+        activeSegmentIndex: Number(segment.value) || 0,
+        task,
+        isTaskActive: t => active(t) && current?.revision === selected()?.revision,
+        onApplied: applied => {
+          apply(applied.doc)
+          const activeSource = selected()
+          if (activeSource) current = activeSource
+          session.endJob(task.token)
+          job = session.beginJob('source')
+          clearJobPanel()
+          $('registryOpen').hidden = !current.candidates?.some(c => c.kind === 'character') && !session.state.doc.characters.length
+        },
+        onStatus: msg => {
+          status.textContent = msg
+        }
+      })
+    }
+  }
   done.onchange = () => {
     if (!job || !active(job) || done.disabled) return
+    clearJobPanel()
     $('candidatePreview').replaceChildren()
     const index = Number(segment.value)
     const segments = current.segments.map((part, i) => i === index ? { ...part, done: done.checked } : part)

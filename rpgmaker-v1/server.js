@@ -17,6 +17,7 @@ import {
 } from './src/storage/backup.js'
 
 import { MAX_PROJECT_JSON_BYTES } from './src/core/schema.js'
+import { createServerModelProvider } from './src/server/provider.js'
 
 const base = path.dirname(fileURLToPath(import.meta.url))
 const MAX_JSON_BYTES = 4_000_000
@@ -69,6 +70,7 @@ export function serve(root, port = 0, options = {}) {
     maxEntries: options.maxBackupEntries,
     hooks: options.hooks
   }
+  const modelProvider = options.modelProvider || createServerModelProvider(options.modelProviderOptions || {})
 
   const lib = {
     '/decoder.js': 'decoder.ts',
@@ -104,6 +106,11 @@ export function serve(root, port = 0, options = {}) {
     '/src/pixel/frames.js': 'src/pixel/frames.js',
     '/src/export/assets.js': 'src/export/assets.js',
     '/src/export/maps.js': 'src/export/maps.js',
+    '/src/export/characters.js': 'src/export/characters.js',
+    '/src/export/timeline.js': 'src/export/timeline.js',
+    '/src/export/plan.js': 'src/export/plan.js',
+    '/src/export/write.js': 'src/export/write.js',
+    '/src/export/wizard-panel.js': 'src/export/wizard-panel.js',
     '/src/map/document.js': 'src/map/document.js',
     '/src/map/viewport.js': 'src/map/viewport.js',
     '/src/map/render.js': 'src/map/render.js',
@@ -135,11 +142,19 @@ export function serve(root, port = 0, options = {}) {
     '/src/text/candidates.js': 'src/text/candidates.js',
     '/src/text/registry.js': 'src/text/registry.js',
     '/src/text/registry-panel.js': 'src/text/registry-panel.js',
+    '/src/text/jobs.js': 'src/text/jobs.js',
+    '/src/text/jobs-panel.js': 'src/text/jobs-panel.js',
     '/src/characters/card.js': 'src/characters/card.js',
     '/src/characters/panel.js': 'src/characters/panel.js',
     '/src/characters/evidence.js': 'src/characters/evidence.js',
     '/src/characters/schedule.js': 'src/characters/schedule.js',
     '/src/characters/schedule-panel.js': 'src/characters/schedule-panel.js',
+    '/src/characters/pack-panel.js': 'src/characters/pack-panel.js',
+    '/src/timeline/events.js': 'src/timeline/events.js',
+    '/src/timeline/index.js': 'src/timeline/index.js',
+    '/src/timeline/rules.js': 'src/timeline/rules.js',
+    '/src/timeline/panel.js': 'src/timeline/panel.js',
+    '/src/timeline/release-panel.js': 'src/timeline/release-panel.js',
     '/src/ui/session.js': 'src/ui/session.js',
     '/src/ui/projects.js': 'src/ui/projects.js'
   }
@@ -325,6 +340,46 @@ export function serve(root, port = 0, options = {}) {
         }
         const restored = await restoreBackupZip(repo, zipBytes, backupOptions)
         return reply(restored, 200)
+      }
+
+      // Optional model adapter routes (N06): server-only API keys, explicit slice scope
+      if (pathname === '/text/providers') {
+        if (req.method !== 'GET') {
+          return reply({ code: 'METHOD_NOT_ALLOWED', message: '请求方法不支持', issues: [] }, 405)
+        }
+        return reply(modelProvider.getStatus(), 200)
+      }
+      if (pathname === '/text/extract') {
+        if (req.method !== 'POST') {
+          return reply({ code: 'METHOD_NOT_ALLOWED', message: '请求方法不支持', issues: [] }, 405)
+        }
+        const mediaType = String(req.headers['content-type'] || '')
+          .split(';')[0]
+          .trim()
+          .toLowerCase()
+        if (mediaType !== 'application/json') {
+          return reply({ code: 'BAD_REQUEST', message: '请求类型错误', issues: [] }, 400)
+        }
+        const bodyBuf = await readBodyBuffer(req, 256 * 1024)
+        let payload
+        try {
+          payload = JSON.parse(bodyBuf.toString('utf8'))
+        } catch {
+          return reply({ code: 'INVALID_JSON', message: '请求 JSON 格式无效', issues: [] }, 400)
+        }
+        const abortCtrl = new AbortController()
+        req.on('close', () => {
+          if (!res.writableEnded) abortCtrl.abort('client_closed')
+        })
+        try {
+          const result = await modelProvider.invoke(payload, { signal: abortCtrl.signal })
+          return reply(result, 200)
+        } catch (err) {
+          if (err && typeof err.status === 'number' && typeof err.code === 'string') {
+            return reply({ code: err.code, message: err.message, issues: [] }, err.status)
+          }
+          return reply({ code: 'EXTRACT_ERROR', message: '模型适配调用失败', issues: [] }, 502)
+        }
       }
 
       if (pathname !== '/projects') {

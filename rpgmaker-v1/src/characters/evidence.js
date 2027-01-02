@@ -47,9 +47,34 @@ export function createEvidenceReader(session, active) {
     }
   }
 
+  function bindHandlers() {
+    select.onchange = load
+    attach.onmousedown = event => event.preventDefault()
+    attach.onclick = () => {
+      if (!active() || !body || !apply) return
+      try {
+        const selection = document.getSelection()
+        if (!selection.rangeCount) throw new Error('请选择原文片段')
+        const range = selection.getRangeAt(0)
+        if (!preview.contains(range.commonAncestorContainer)) throw new Error('请选择原文片段')
+        const prefix = document.createRange()
+        prefix.selectNodeContents(preview)
+        prefix.setEnd(range.startContainer, range.startOffset)
+        const start = prefix.toString().length
+        const end = start + range.toString().length
+        apply({ sourceId: source.id, revision: source.revision, ...evidenceRange(body, start, end) })
+        close()
+      } catch (error) {
+        status.textContent = error.message
+      }
+    }
+    dialog.oncancel = document.getElementById('evidenceClose').onclick = close
+  }
+
   function open(ref, onAttach) {
     close()
     if (!active()) return
+    bindHandlers()
     evidence = ref
     apply = onAttach
     versions = sourceRevisions(session.state.doc.sources).filter(s => s.segments?.length)
@@ -67,26 +92,5 @@ export function createEvidenceReader(session, active) {
     }
   }
 
-  select.onchange = load
-  attach.onmousedown = event => event.preventDefault()
-  attach.onclick = () => {
-    if (!active() || !body || !apply) return
-    try {
-      const selection = document.getSelection()
-      if (!selection.rangeCount) throw new Error('请选择原文片段')
-      const range = selection.getRangeAt(0)
-      if (!preview.contains(range.commonAncestorContainer)) throw new Error('请选择原文片段')
-      const prefix = document.createRange()
-      prefix.selectNodeContents(preview)
-      prefix.setEnd(range.startContainer, range.startOffset)
-      const start = prefix.toString().length
-      const end = start + range.toString().length
-      apply({ sourceId: source.id, revision: source.revision, ...evidenceRange(body, start, end) })
-      close()
-    } catch (error) {
-      status.textContent = error.message
-    }
-  }
-  dialog.oncancel = document.getElementById('evidenceClose').onclick = close
   return { open, close }
 }

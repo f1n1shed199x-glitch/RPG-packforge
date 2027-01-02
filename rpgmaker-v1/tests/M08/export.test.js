@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import JSZip from 'jszip'
 import { readTiledMap, appendTiledMap } from '../../src/io/tiled-read.js'
@@ -98,7 +99,8 @@ test('M08-2 独立 CLI 渲染 F5 四色角标，核对八种变换与碰撞', as
   const input = path.join(folder, 'maps.zip')
   const out = path.join(folder, 'out')
   fs.writeFileSync(input, zip)
-  const result = spawnSync(process.execPath, ['tools/read-pack.js', input, '--out', out, '--render', '--json'], { encoding: 'utf8' })
+  const readPackCli = fileURLToPath(new URL('../../tools/read-pack.js', import.meta.url))
+  const result = spawnSync(process.execPath, [readPackCli, input, '--out', out, '--render', '--json'], { encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr)
   const report = JSON.parse(result.stdout)
   assert.equal(report.counts.maps, 1)
