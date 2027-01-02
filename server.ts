@@ -57,21 +57,7 @@ function resolveUpstreamPath(rawUrl: string): string {
   return rawUrl
 }
 
-function ensureBridgeDependencies() {
-  const rootNodeModules = path.resolve(__dirname, 'node_modules')
-  const appNodeModules = path.join(appDir, 'node_modules')
-  for (const pkg of ['jszip', 'xnb']) {
-    const target = path.join(appNodeModules, pkg)
-    const source = path.join(rootNodeModules, pkg)
-    if (!fs.existsSync(target) && fs.existsSync(source)) {
-      fs.mkdirSync(appNodeModules, { recursive: true })
-      fs.symlinkSync(source, target, 'dir')
-    }
-  }
-}
-
 async function startPreviewBridge() {
-  ensureBridgeDependencies()
   const serverModuleUrl = pathToFileURL(path.join(appDir, 'server.js')).href
   const mod = (await import(serverModuleUrl)) as {
     serve: (root: string, port?: number) => InternalServer

@@ -1,4 +1,4 @@
-import { stripTypeScriptTypes } from 'node:module'
+import { createRequire, stripTypeScriptTypes } from 'node:module'
 import http from 'node:http'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -72,10 +72,11 @@ export function serve(root, port = 0, options = {}) {
   }
   const modelProvider = options.modelProvider || createServerModelProvider(options.modelProviderOptions || {})
 
+  const require = createRequire(import.meta.url)
   const lib = {
-    '/decoder.js': 'decoder.ts',
-    '/xnb.js': 'node_modules/xnb/dist/xnb.module.js',
-    '/zip.js': 'node_modules/jszip/dist/jszip.min.js'
+    '/decoder.js': path.join(base, 'decoder.ts'),
+    '/xnb.js': require.resolve('xnb/dist/xnb.module.js'),
+    '/zip.js': require.resolve('jszip/dist/jszip.min.js')
   }
   const activeExportsByProject = new Map()
   const beginServerExport = projectId => {
@@ -192,7 +193,7 @@ export function serve(root, port = 0, options = {}) {
 
       const rawUrl = req.url || '/'
       if (Object.hasOwn(lib, rawUrl)) {
-        let src = fs.readFileSync(path.join(base, lib[rawUrl]), 'utf8')
+        let src = fs.readFileSync(lib[rawUrl], 'utf8')
         if (rawUrl === '/decoder.js') src = stripTypeScriptTypes(src, { mode: 'transform' })
         res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8' })
         return res.end(src)

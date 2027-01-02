@@ -23,7 +23,7 @@ function createEditorFreeScriptDir(t, sourceScriptPath, destFilename) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ type: 'module' }) + '\n')
   fs.mkdirSync(path.join(dir, 'node_modules'), { recursive: true })
-  fs.symlinkSync(jszipPackageDir, path.join(dir, 'node_modules', 'jszip'), 'dir')
+  fs.symlinkSync(jszipPackageDir, path.join(dir, 'node_modules', 'jszip'), process.platform === 'win32' ? 'junction' : 'dir')
   const scriptPath = path.join(dir, destFilename)
   fs.copyFileSync(sourceScriptPath, scriptPath)
   assert.equal(fs.existsSync(path.join(dir, 'src')), false)

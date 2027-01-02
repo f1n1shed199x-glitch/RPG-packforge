@@ -419,7 +419,7 @@ export async function buildReleaseCandidate(outDir = defaultOutDir) {
     fs.symlinkSync(
       path.join(projectRoot, 'node_modules', 'jszip'),
       path.join(consumerDir, 'node_modules', 'jszip'),
-      'dir'
+      process.platform === 'win32' ? 'junction' : 'dir'
     )
     const standaloneScript = path.join(consumerDir, 'read-pack.js')
     fs.copyFileSync(path.join(projectRoot, 'tools', 'read-pack.js'), standaloneScript)

@@ -385,7 +385,7 @@ test('N07-2 Chrome 实测：B 解析原文 -> 切 A 禁止写入 -> 回 B 重新
       buffer: Buffer.from(portraitPng),
       mimeType: 'image/png'
     })
-    await page.waitForFunction(() => Number(document.querySelector('#libCount')?.textContent) >= 1)
+    await page.locator('#assetList .asset-item[data-asset-kind=portrait]').filter({ hasText: 'lin_portrait' }).waitFor()
 
     await page.selectOption('#libImportKind', 'sprite')
     await page.locator('#libFiles').setInputFiles({
@@ -393,7 +393,7 @@ test('N07-2 Chrome 实测：B 解析原文 -> 切 A 禁止写入 -> 回 B 重新
       buffer: Buffer.from(spritePng),
       mimeType: 'image/png'
     })
-    await page.waitForFunction(() => Number(document.querySelector('#libCount')?.textContent) >= 2)
+    await page.locator('#assetList .asset-item[data-asset-kind=sprite]').filter({ hasText: 'lin_walk' }).waitFor()
 
     // 导入 F7 原文并保存工程 B
     await page.click('#sourceOpen')
@@ -544,14 +544,14 @@ test('N07-3 Chrome 实测：导出人物包对话框（新增/改动/未处理/�
       buffer: Buffer.from(portraitPng),
       mimeType: 'image/png'
     })
-    await page.waitForFunction(() => Number(document.querySelector('#libCount')?.textContent) >= 1)
+    await page.locator('#assetList .asset-item[data-asset-kind=portrait]').filter({ hasText: 'hero_face' }).waitFor()
     await page.selectOption('#libImportKind', 'sprite')
     await page.locator('#libFiles').setInputFiles({
       name: 'hero_walk.png',
       buffer: Buffer.from(spritePng),
       mimeType: 'image/png'
     })
-    await page.waitForFunction(() => Number(document.querySelector('#libCount')?.textContent) >= 2)
+    await page.locator('#assetList .asset-item[data-asset-kind=sprite]').filter({ hasText: 'hero_walk' }).waitFor()
 
     // 导入原文、提取、登记 1 个人物并保留未处理与已拒绝候选
     await page.click('#sourceOpen')

@@ -110,4 +110,3 @@ events/
   - 完整校验与渲染器：`tools/read-pack.js`（支持 `--out`、`--render`、`--event`、`--json`）
   - 最小读取示例：`examples/read-example.mjs`
   - 本地合成候选产物与版本清单：`examples/release-candidate/`（由 `node examples/build-candidate.mjs` 可重复生成）
-
