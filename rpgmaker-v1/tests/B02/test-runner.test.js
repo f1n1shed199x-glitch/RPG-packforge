@@ -75,7 +75,7 @@ test('浏览器内出现未捕获 pageerror 时测试必须判定失败并清理
   assert.equal(fs.existsSync(capturedRoot), false, '失败后应清理临时目录')
 })
 
-test('test:task 编号白名单与缺用例非零退出校验', () => {
+test('test:task 编号白名单与缺用例非零退出校验', t => {
   const runner = path.join(projectRoot, 'scripts', 'run-task-test.mjs')
 
   const missingArg = spawnSync(process.execPath, [runner], { cwd: projectRoot, encoding: 'utf8' })
@@ -85,7 +85,26 @@ test('test:task 编号白名单与缺用例非零退出校验', () => {
   assert.notEqual(invalidId.status, 0)
   assert.match(invalidId.stderr, /白名单/)
 
-  const unimplementedId = spawnSync(process.execPath, [runner, 'R04'], { cwd: projectRoot, encoding: 'utf8' })
-  assert.notEqual(unimplementedId.status, 0)
-  assert.match(unimplementedId.stderr, /未找到/)
+  // Run the real run-task-test.mjs in an isolated temp workspace copy (with 03_进度.md whitelist
+  // but without tests/R04) so the missing-suite non-zero exit path remains verified even after all 43
+  // tickets have real test suites.
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'pf-b02-missing-suite-'))
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }))
+  fs.mkdirSync(path.join(tempRoot, 'scripts'), { recursive: true })
+  fs.mkdirSync(path.join(tempRoot, '开发任务书'), { recursive: true })
+  fs.copyFileSync(runner, path.join(tempRoot, 'scripts', 'run-task-test.mjs'))
+  fs.copyFileSync(
+    path.join(projectRoot, '开发任务书', '03_进度.md'),
+    path.join(tempRoot, '开发任务书', '03_进度.md')
+  )
+  const tempRunner = path.join(tempRoot, 'scripts', 'run-task-test.mjs')
+
+  const missingDirRes = spawnSync(process.execPath, [tempRunner, 'R04'], { cwd: tempRoot, encoding: 'utf8' })
+  assert.notEqual(missingDirRes.status, 0)
+  assert.match(missingDirRes.stderr, /未找到/)
+
+  fs.mkdirSync(path.join(tempRoot, 'tests', 'R04'), { recursive: true })
+  const emptyDirRes = spawnSync(process.execPath, [tempRunner, 'R04'], { cwd: tempRoot, encoding: 'utf8' })
+  assert.notEqual(emptyDirRes.status, 0)
+  assert.match(emptyDirRes.stderr, /未找到/)
 })

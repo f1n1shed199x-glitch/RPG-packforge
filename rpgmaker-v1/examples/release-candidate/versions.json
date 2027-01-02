@@ -1,0 +1,60 @@
+{
+  "releaseCandidate": "R04-local-synthetic-candidate",
+  "scope": "local_only_no_external_receiver_claimed",
+  "formats": {
+    "project": "format: 2",
+    "backup": "packforge-backup/1",
+    "releasePack": "packforge-resource/2"
+  },
+  "environment": {
+    "packageName": "packforge-studio",
+    "node": "v22.24.0",
+    "platform": "linux",
+    "arch": "x64",
+    "dependencies": {
+      "jszip": "3.10.2",
+      "xnb": "1.3.0a"
+    },
+    "devDependencies": {
+      "playwright-core": "1.64.0-alpha-1790635538000"
+    }
+  },
+  "reproducibleCommands": {
+    "buildCandidate": "node examples/build-candidate.mjs",
+    "standaloneReadPack": "node tools/read-pack.js examples/release-candidate/ferry-demo-pack.zip --out <空目录> --render --event evt_first_meeting --json",
+    "minimalReaderExample": "node examples/read-example.mjs examples/release-candidate/ferry-demo-pack.zip --event evt_first_meeting",
+    "taskTestR04": "npm run test:task -- R04",
+    "fullTestSuite": "npm test",
+    "prototypeChecks": "node checks.js"
+  },
+  "artifacts": {
+    "ferry-demo-backup.zip": {
+      "size": 9342,
+      "sha256": "8d35ac8311cea126528fbdf3362b6846a1fecbcdb874b47a7f31c09fa78c7886"
+    },
+    "ferry-demo-pack.zip": {
+      "size": 4924,
+      "sha256": "efbffd9e84aecdf21c6a16a78982e75b9f337fcd6f9437fa6ca0184d14c9da6f"
+    },
+    "readback-report.json": {
+      "size": 31837,
+      "sha256": "3b1a4e7c1a1a54c5339b38b85f46185c614f330848db1c8bae6a0254bb1ab664"
+    },
+    "rendered/0.png": {
+      "size": 338,
+      "sha256": "c7543e997b0bc27433a968d2162fe1b0f29fb47f399bd36805544f4f42baf69c"
+    },
+    "rendered/1.png": {
+      "size": 218,
+      "sha256": "21e22a405dbdb605e3f5ea0aa6d215b784cfd827653fab1224ff94197f2f1c12"
+    },
+    "rendered/characters/char_linzhou_ferryman.png": {
+      "size": 96,
+      "sha256": "799ce38736625f501a44f3fd3bd05c04c70f90aec9343cdbbffb857d0d24671c"
+    },
+    "rendered/characters/char_linzhou_apothecary.png": {
+      "size": 88,
+      "sha256": "469a3ecbe227d7f6326447d354e8eab46fab89b3300a11605001d59431ec7498"
+    }
+  }
+}

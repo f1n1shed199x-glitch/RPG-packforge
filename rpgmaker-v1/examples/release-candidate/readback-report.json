@@ -1,0 +1,1291 @@
+{
+  "ok": true,
+  "format": "packforge-resource/2",
+  "name": "渡口合成发行候选包",
+  "entries": {
+    "assets": "assets/index.json",
+    "maps": "maps/index.json",
+    "characters": "characters/index.json",
+    "events": "events/index.json"
+  },
+  "fileCount": 9,
+  "manifestFiles": [
+    {
+      "path": "assets/asset_f4_tiles.png",
+      "size": 4180,
+      "sha256": "a4552121919f911222ef9c4f7bf0e9147f7ede17264bf0cac403e49f415f5486"
+    },
+    {
+      "path": "assets/asset_portrait_apoth.png",
+      "size": 1108,
+      "sha256": "869266e10655eb5c6c18dc2a10cc4a7cb6fba76b7269d7229e8077cae9051955"
+    },
+    {
+      "path": "assets/asset_sprite_ferryman.png",
+      "size": 2132,
+      "sha256": "6d8e532eed9715752abde0e1235adcf00a1cafedbf82f8df239db656b19b8892"
+    },
+    {
+      "path": "assets/index.json",
+      "size": 2392,
+      "sha256": "bd555a7637aea94d3720b3e850a8d50344ac6ee7e976ec86d0c695d64c58ed35"
+    },
+    {
+      "path": "characters/index.json",
+      "size": 823,
+      "sha256": "db983c28170256e0693d2bf208cac8f390e00813e43daca3ac8a7102d3e9aac7"
+    },
+    {
+      "path": "events/index.json",
+      "size": 1371,
+      "sha256": "c78c1a01deba25b40f3d1faeee212539c8fa3571029a2e61cade0a6e6056f3a4"
+    },
+    {
+      "path": "maps/index.json",
+      "size": 202,
+      "sha256": "7a9a192aab444e745eeda6e5f2fbc606ce73b54feb19f55e8f18c2e94bf41006"
+    },
+    {
+      "path": "maps/map_ferry.json",
+      "size": 6576,
+      "sha256": "316c5b38a85532155c640eed2fb725b424886ad3c3cc37c05d60e80c4c502ea9"
+    },
+    {
+      "path": "maps/map_indoor.json",
+      "size": 3833,
+      "sha256": "3e32922ae88e7b9246683db861fa46fb1b7d577ebd188d540d12f932b8de88a7"
+    }
+  ],
+  "counts": {
+    "assets": 3,
+    "maps": 2,
+    "characters": 2,
+    "events": 3
+  },
+  "assets": [
+    {
+      "id": "asset_f4_tiles",
+      "name": "渡口地砖图集.png",
+      "kind": "tileset",
+      "file": "assets/asset_f4_tiles.png",
+      "size": 4180,
+      "sha256": "a4552121919f911222ef9c4f7bf0e9147f7ede17264bf0cac403e49f415f5486",
+      "width": 64,
+      "height": 16,
+      "topLeftRgba": [
+        60,
+        80,
+        100,
+        255
+      ],
+      "frameCount": 4,
+      "transparentFrameCount": 1,
+      "transparentFrameIds": [
+        "f_empty_trans"
+      ],
+      "durationsMs": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "animation": null,
+      "frames": [
+        {
+          "id": "f_ground",
+          "x": 0,
+          "y": 0,
+          "w": 16,
+          "h": 16,
+          "anchorX": 0,
+          "anchorY": 0,
+          "durationMs": 0,
+          "direction": null,
+          "transparent": false,
+          "opaquePixels": 256,
+          "transparentPixels": 0,
+          "sampleCorners": {
+            "topLeft": [
+              60,
+              80,
+              100,
+              255
+            ],
+            "bottomRight": [
+              60,
+              80,
+              100,
+              255
+            ]
+          }
+        },
+        {
+          "id": "f_corner_dir",
+          "x": 16,
+          "y": 0,
+          "w": 16,
+          "h": 16,
+          "anchorX": 0,
+          "anchorY": 0,
+          "durationMs": 0,
+          "direction": null,
+          "transparent": false,
+          "opaquePixels": 256,
+          "transparentPixels": 0,
+          "sampleCorners": {
+            "topLeft": [
+              220,
+              30,
+              30,
+              255
+            ],
+            "bottomRight": [
+              240,
+              210,
+              30,
+              255
+            ]
+          }
+        },
+        {
+          "id": "f_semi_decor",
+          "x": 32,
+          "y": 0,
+          "w": 16,
+          "h": 16,
+          "anchorX": 0,
+          "anchorY": 0,
+          "durationMs": 0,
+          "direction": null,
+          "transparent": false,
+          "opaquePixels": 256,
+          "transparentPixels": 0,
+          "sampleCorners": {
+            "topLeft": [
+              0,
+              200,
+              240,
+              128
+            ],
+            "bottomRight": [
+              0,
+              200,
+              240,
+              128
+            ]
+          }
+        },
+        {
+          "id": "f_empty_trans",
+          "x": 48,
+          "y": 0,
+          "w": 16,
+          "h": 16,
+          "anchorX": 0,
+          "anchorY": 0,
+          "durationMs": 0,
+          "direction": null,
+          "transparent": true,
+          "opaquePixels": 0,
+          "transparentPixels": 256,
+          "sampleCorners": {
+            "topLeft": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "bottomRight": [
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "asset_sprite_ferryman",
+      "name": "阿舟行走图.png",
+      "kind": "sprite",
+      "file": "assets/asset_sprite_ferryman.png",
+      "size": 2132,
+      "sha256": "6d8e532eed9715752abde0e1235adcf00a1cafedbf82f8df239db656b19b8892",
+      "width": 32,
+      "height": 16,
+      "topLeftRgba": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "frameCount": 2,
+      "transparentFrameCount": 0,
+      "transparentFrameIds": [],
+      "durationsMs": [
+        120,
+        120
+      ],
+      "animation": {
+        "loop": true,
+        "directions": [
+          "down",
+          "right"
+        ]
+      },
+      "frames": [
+        {
+          "id": "sp_down",
+          "x": 0,
+          "y": 0,
+          "w": 16,
+          "h": 16,
+          "anchorX": 0,
+          "anchorY": 0,
+          "durationMs": 120,
+          "direction": "down",
+          "transparent": false,
+          "opaquePixels": 196,
+          "transparentPixels": 60,
+          "sampleCorners": {
+            "topLeft": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "bottomRight": [
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        },
+        {
+          "id": "sp_right",
+          "x": 16,
+          "y": 0,
+          "w": 16,
+          "h": 16,
+          "anchorX": 0,
+          "anchorY": 0,
+          "durationMs": 120,
+          "direction": "right",
+          "transparent": false,
+          "opaquePixels": 196,
+          "transparentPixels": 60,
+          "sampleCorners": {
+            "topLeft": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "bottomRight": [
+              0,
+              0,
+              0,
+              0
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "asset_portrait_apoth",
+      "name": "林药师立绘.png",
+      "kind": "portrait",
+      "file": "assets/asset_portrait_apoth.png",
+      "size": 1108,
+      "sha256": "869266e10655eb5c6c18dc2a10cc4a7cb6fba76b7269d7229e8077cae9051955",
+      "width": 16,
+      "height": 16,
+      "topLeftRgba": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "frameCount": 1,
+      "transparentFrameCount": 0,
+      "transparentFrameIds": [],
+      "durationsMs": [
+        0
+      ],
+      "animation": null,
+      "frames": [
+        {
+          "id": "asset_portrait_apoth_0",
+          "x": 0,
+          "y": 0,
+          "w": 16,
+          "h": 16,
+          "anchorX": 0,
+          "anchorY": 0,
+          "durationMs": 0,
+          "direction": null,
+          "transparent": false,
+          "opaquePixels": 255,
+          "transparentPixels": 1,
+          "sampleCorners": {
+            "topLeft": [
+              0,
+              0,
+              0,
+              0
+            ],
+            "bottomRight": [
+              35,
+              175,
+              110,
+              255
+            ]
+          }
+        }
+      ]
+    }
+  ],
+  "characters": [
+    {
+      "id": "char_linzhou_ferryman",
+      "name": "林舟",
+      "title": null,
+      "role": "摆渡人",
+      "aliases": [
+        "阿舟"
+      ],
+      "bio": "渡口守船摆渡人。",
+      "hasHiddenSecret": false,
+      "portrait": null,
+      "sprite": {
+        "id": "asset_sprite_ferryman",
+        "name": "阿舟行走图.png",
+        "file": "assets/asset_sprite_ferryman.png",
+        "width": 32,
+        "height": 16,
+        "sha256": "6d8e532eed9715752abde0e1235adcf00a1cafedbf82f8df239db656b19b8892",
+        "topLeftRgba": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "frameCount": 2,
+        "directions": [
+          "down",
+          "right"
+        ],
+        "spriteDirection": "right"
+      },
+      "rendered": {
+        "file": "rendered/characters/char_linzhou_ferryman.png",
+        "width": 16,
+        "height": 16,
+        "assetId": "asset_sprite_ferryman",
+        "frameId": "sp_right",
+        "direction": "right",
+        "corners": {
+          "topLeft": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "topRight": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bottomLeft": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "bottomRight": [
+            0,
+            0,
+            0,
+            0
+          ]
+        },
+        "alphaSummary": {
+          "transparentPixels": 60,
+          "semiTransparentPixels": 32,
+          "opaquePixels": 164
+        },
+        "pixelSha256": "3884d364e7fd30856cb62e262879cc20f1688c44d8224b41ea0ae40c4471a490"
+      },
+      "relationshipCount": 0,
+      "scheduleCount": 1
+    },
+    {
+      "id": "char_linzhou_apothecary",
+      "name": "林舟",
+      "title": null,
+      "role": "药师",
+      "aliases": [],
+      "bio": "北镇采药药师。",
+      "hasHiddenSecret": false,
+      "portrait": {
+        "id": "asset_portrait_apoth",
+        "name": "林药师立绘.png",
+        "file": "assets/asset_portrait_apoth.png",
+        "width": 16,
+        "height": 16,
+        "sha256": "869266e10655eb5c6c18dc2a10cc4a7cb6fba76b7269d7229e8077cae9051955",
+        "topLeftRgba": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "sprite": null,
+      "rendered": {
+        "file": "rendered/characters/char_linzhou_apothecary.png",
+        "width": 16,
+        "height": 16,
+        "assetId": "asset_portrait_apoth",
+        "frameId": "asset_portrait_apoth_0",
+        "direction": null,
+        "corners": {
+          "topLeft": [
+            0,
+            0,
+            0,
+            0
+          ],
+          "topRight": [
+            35,
+            175,
+            110,
+            255
+          ],
+          "bottomLeft": [
+            35,
+            175,
+            110,
+            255
+          ],
+          "bottomRight": [
+            35,
+            175,
+            110,
+            255
+          ]
+        },
+        "alphaSummary": {
+          "transparentPixels": 1,
+          "semiTransparentPixels": 0,
+          "opaquePixels": 255
+        },
+        "pixelSha256": "afa639a25136084fe3c2a882c46ea94d7fd889759f73c1f15077ae9668e1795d"
+      },
+      "relationshipCount": 1,
+      "scheduleCount": 0
+    }
+  ],
+  "maps": [
+    {
+      "id": "map_ferry",
+      "name": "渡口（主场景）",
+      "file": "maps/map_ferry.json",
+      "width": 6,
+      "height": 5,
+      "layerCount": 2,
+      "objectCount": 4,
+      "blockedCount": 1,
+      "doors": [
+        {
+          "id": "door_to_indoor",
+          "x": 3,
+          "y": 2,
+          "targetMapId": "map_indoor",
+          "targetX": 1,
+          "targetY": 1,
+          "facing": "up"
+        }
+      ],
+      "anchors": [
+        {
+          "id": "anc_ferry_dock",
+          "x": 2,
+          "y": 3,
+          "label": "渡口木栈"
+        }
+      ],
+      "spawn": {
+        "id": "spawn_ferry",
+        "x": 2,
+        "y": 2
+      },
+      "renderedFile": "rendered/0.png",
+      "renderedWidth": 96,
+      "renderedHeight": 80,
+      "corners": {
+        "topLeft": [
+          220,
+          30,
+          30,
+          255
+        ],
+        "topRight": [
+          220,
+          30,
+          30,
+          255
+        ],
+        "bottomLeft": [
+          220,
+          30,
+          30,
+          255
+        ],
+        "bottomRight": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "alphaSummary": {
+        "transparentPixels": 256,
+        "semiTransparentPixels": 0,
+        "opaquePixels": 7424
+      },
+      "renderedCharacters": [
+        {
+          "objectId": "obj_ferryman",
+          "characterId": "char_linzhou_ferryman",
+          "name": "林舟",
+          "x": 1,
+          "y": 2,
+          "direction": "right",
+          "assetId": "asset_sprite_ferryman",
+          "frameId": "sp_right"
+        }
+      ],
+      "pixelSha256": "e117486aa448a17ed42ae3292c928d1e55836cf93ec7d0eeac2211d7e463740e"
+    },
+    {
+      "id": "map_indoor",
+      "name": "渡口室内",
+      "file": "maps/map_indoor.json",
+      "width": 4,
+      "height": 4,
+      "layerCount": 2,
+      "objectCount": 2,
+      "blockedCount": 1,
+      "doors": [
+        {
+          "id": "door_to_ferry",
+          "x": 1,
+          "y": 1,
+          "targetMapId": "map_ferry",
+          "targetX": 2,
+          "targetY": 2,
+          "facing": "down"
+        }
+      ],
+      "anchors": [],
+      "spawn": null,
+      "renderedFile": "rendered/1.png",
+      "renderedWidth": 64,
+      "renderedHeight": 64,
+      "corners": {
+        "topLeft": [
+          60,
+          80,
+          100,
+          255
+        ],
+        "topRight": [
+          60,
+          80,
+          100,
+          255
+        ],
+        "bottomLeft": [
+          60,
+          80,
+          100,
+          255
+        ],
+        "bottomRight": [
+          60,
+          80,
+          100,
+          255
+        ]
+      },
+      "alphaSummary": {
+        "transparentPixels": 0,
+        "semiTransparentPixels": 0,
+        "opaquePixels": 4096
+      },
+      "renderedCharacters": [
+        {
+          "objectId": "obj_apoth",
+          "characterId": "char_linzhou_apothecary",
+          "name": "林舟",
+          "x": 2,
+          "y": 2,
+          "direction": null,
+          "assetId": "asset_portrait_apoth",
+          "frameId": "asset_portrait_apoth_0"
+        }
+      ],
+      "pixelSha256": "ca14d8fa78c4ff89dfb571c22f1e3832a53146ba6098cddb8d941fa04b5394b8"
+    }
+  ],
+  "events": [
+    {
+      "id": "evt_first_meeting",
+      "title": "渡口初遇",
+      "kind": "history",
+      "time": {
+        "type": "exact",
+        "raw": "三月初",
+        "precision": "month"
+      },
+      "hasTrigger": false,
+      "sourceHistoryId": null,
+      "participants": [
+        "char_linzhou_ferryman",
+        "char_linzhou_apothecary"
+      ],
+      "mapId": "map_ferry",
+      "causes": [],
+      "effects": [
+        "evt_parting"
+      ],
+      "trigger": null,
+      "foreshadow": null,
+      "announcement": null,
+      "overrides": [],
+      "aftermath": null,
+      "resolution": {
+        "participants": [
+          {
+            "id": "char_linzhou_ferryman",
+            "name": "林舟",
+            "role": "摆渡人",
+            "aliases": [
+              "阿舟"
+            ],
+            "portraitFile": null,
+            "spriteFile": "assets/asset_sprite_ferryman.png",
+            "spriteDirection": "right",
+            "renderedFile": "rendered/characters/char_linzhou_ferryman.png",
+            "mapLocations": [
+              {
+                "mapId": "map_ferry",
+                "mapName": "渡口（主场景）",
+                "source": "scene_object",
+                "objectId": "obj_ferryman",
+                "x": 1,
+                "y": 2,
+                "facing": null
+              },
+              {
+                "mapId": "map_ferry",
+                "mapName": "渡口（主场景）",
+                "source": "schedule",
+                "anchorId": "anc_ferry_dock",
+                "x": 2,
+                "y": 3
+              }
+            ]
+          },
+          {
+            "id": "char_linzhou_apothecary",
+            "name": "林舟",
+            "role": "药师",
+            "aliases": [],
+            "portraitFile": "assets/asset_portrait_apoth.png",
+            "spriteFile": null,
+            "spriteDirection": null,
+            "renderedFile": "rendered/characters/char_linzhou_apothecary.png",
+            "mapLocations": [
+              {
+                "mapId": "map_indoor",
+                "mapName": "渡口室内",
+                "source": "scene_object",
+                "objectId": "obj_apoth",
+                "x": 2,
+                "y": 2,
+                "facing": null
+              }
+            ]
+          }
+        ],
+        "eventMap": {
+          "id": "map_ferry",
+          "name": "渡口（主场景）",
+          "file": "maps/map_ferry.json",
+          "width": 6,
+          "height": 5,
+          "layerCount": 2,
+          "renderedFile": "rendered/0.png",
+          "doors": [
+            {
+              "id": "door_to_indoor",
+              "x": 3,
+              "y": 2,
+              "targetMapId": "map_indoor",
+              "targetX": 1,
+              "targetY": 1,
+              "facing": "up"
+            }
+          ],
+          "anchors": [
+            {
+              "id": "anc_ferry_dock",
+              "x": 2,
+              "y": 3,
+              "label": "渡口木栈"
+            }
+          ],
+          "spawn": {
+            "id": "spawn_ferry",
+            "x": 2,
+            "y": 2
+          }
+        },
+        "locatedMaps": [
+          {
+            "mapId": "map_ferry",
+            "name": "渡口（主场景）",
+            "file": "maps/map_ferry.json",
+            "width": 6,
+            "height": 5,
+            "layerCount": 2,
+            "renderedFile": "rendered/0.png",
+            "doors": [
+              {
+                "id": "door_to_indoor",
+                "x": 3,
+                "y": 2,
+                "targetMapId": "map_indoor",
+                "targetX": 1,
+                "targetY": 1,
+                "facing": "up"
+              }
+            ],
+            "anchors": [
+              {
+                "id": "anc_ferry_dock",
+                "x": 2,
+                "y": 3,
+                "label": "渡口木栈"
+              }
+            ],
+            "spawn": {
+              "id": "spawn_ferry",
+              "x": 2,
+              "y": 2
+            },
+            "reasons": [
+              "event.mapId",
+              "participant:char_linzhou_ferryman:scene_object",
+              "participant:char_linzhou_ferryman:schedule"
+            ]
+          },
+          {
+            "mapId": "map_indoor",
+            "name": "渡口室内",
+            "file": "maps/map_indoor.json",
+            "width": 4,
+            "height": 4,
+            "layerCount": 2,
+            "renderedFile": "rendered/1.png",
+            "doors": [
+              {
+                "id": "door_to_ferry",
+                "x": 1,
+                "y": 1,
+                "targetMapId": "map_ferry",
+                "targetX": 2,
+                "targetY": 2,
+                "facing": "down"
+              }
+            ],
+            "anchors": [],
+            "spawn": null,
+            "reasons": [
+              "participant:char_linzhou_apothecary:scene_object"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "evt_parting",
+      "title": "次日分别",
+      "kind": "history",
+      "time": {
+        "type": "relative",
+        "raw": "次日",
+        "anchorId": "evt_first_meeting"
+      },
+      "hasTrigger": false,
+      "sourceHistoryId": null,
+      "participants": [
+        "char_linzhou_ferryman",
+        "char_linzhou_apothecary"
+      ],
+      "mapId": "map_ferry",
+      "causes": [
+        "evt_first_meeting"
+      ],
+      "effects": [
+        "evt_return"
+      ],
+      "trigger": null,
+      "foreshadow": null,
+      "announcement": null,
+      "overrides": [],
+      "aftermath": null,
+      "resolution": {
+        "participants": [
+          {
+            "id": "char_linzhou_ferryman",
+            "name": "林舟",
+            "role": "摆渡人",
+            "aliases": [
+              "阿舟"
+            ],
+            "portraitFile": null,
+            "spriteFile": "assets/asset_sprite_ferryman.png",
+            "spriteDirection": "right",
+            "renderedFile": "rendered/characters/char_linzhou_ferryman.png",
+            "mapLocations": [
+              {
+                "mapId": "map_ferry",
+                "mapName": "渡口（主场景）",
+                "source": "scene_object",
+                "objectId": "obj_ferryman",
+                "x": 1,
+                "y": 2,
+                "facing": null
+              },
+              {
+                "mapId": "map_ferry",
+                "mapName": "渡口（主场景）",
+                "source": "schedule",
+                "anchorId": "anc_ferry_dock",
+                "x": 2,
+                "y": 3
+              }
+            ]
+          },
+          {
+            "id": "char_linzhou_apothecary",
+            "name": "林舟",
+            "role": "药师",
+            "aliases": [],
+            "portraitFile": "assets/asset_portrait_apoth.png",
+            "spriteFile": null,
+            "spriteDirection": null,
+            "renderedFile": "rendered/characters/char_linzhou_apothecary.png",
+            "mapLocations": [
+              {
+                "mapId": "map_indoor",
+                "mapName": "渡口室内",
+                "source": "scene_object",
+                "objectId": "obj_apoth",
+                "x": 2,
+                "y": 2,
+                "facing": null
+              }
+            ]
+          }
+        ],
+        "eventMap": {
+          "id": "map_ferry",
+          "name": "渡口（主场景）",
+          "file": "maps/map_ferry.json",
+          "width": 6,
+          "height": 5,
+          "layerCount": 2,
+          "renderedFile": "rendered/0.png",
+          "doors": [
+            {
+              "id": "door_to_indoor",
+              "x": 3,
+              "y": 2,
+              "targetMapId": "map_indoor",
+              "targetX": 1,
+              "targetY": 1,
+              "facing": "up"
+            }
+          ],
+          "anchors": [
+            {
+              "id": "anc_ferry_dock",
+              "x": 2,
+              "y": 3,
+              "label": "渡口木栈"
+            }
+          ],
+          "spawn": {
+            "id": "spawn_ferry",
+            "x": 2,
+            "y": 2
+          }
+        },
+        "locatedMaps": [
+          {
+            "mapId": "map_ferry",
+            "name": "渡口（主场景）",
+            "file": "maps/map_ferry.json",
+            "width": 6,
+            "height": 5,
+            "layerCount": 2,
+            "renderedFile": "rendered/0.png",
+            "doors": [
+              {
+                "id": "door_to_indoor",
+                "x": 3,
+                "y": 2,
+                "targetMapId": "map_indoor",
+                "targetX": 1,
+                "targetY": 1,
+                "facing": "up"
+              }
+            ],
+            "anchors": [
+              {
+                "id": "anc_ferry_dock",
+                "x": 2,
+                "y": 3,
+                "label": "渡口木栈"
+              }
+            ],
+            "spawn": {
+              "id": "spawn_ferry",
+              "x": 2,
+              "y": 2
+            },
+            "reasons": [
+              "event.mapId",
+              "participant:char_linzhou_ferryman:scene_object",
+              "participant:char_linzhou_ferryman:schedule"
+            ]
+          },
+          {
+            "mapId": "map_indoor",
+            "name": "渡口室内",
+            "file": "maps/map_indoor.json",
+            "width": 4,
+            "height": 4,
+            "layerCount": 2,
+            "renderedFile": "rendered/1.png",
+            "doors": [
+              {
+                "id": "door_to_ferry",
+                "x": 1,
+                "y": 1,
+                "targetMapId": "map_ferry",
+                "targetX": 2,
+                "targetY": 2,
+                "facing": "down"
+              }
+            ],
+            "anchors": [],
+            "spawn": null,
+            "reasons": [
+              "participant:char_linzhou_apothecary:scene_object"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "evt_return",
+      "title": "药师独自返回",
+      "kind": "history",
+      "time": {
+        "type": "relative",
+        "raw": "数年后",
+        "anchorId": "evt_parting"
+      },
+      "hasTrigger": false,
+      "sourceHistoryId": null,
+      "participants": [
+        "char_linzhou_apothecary"
+      ],
+      "mapId": "map_indoor",
+      "causes": [
+        "evt_parting"
+      ],
+      "effects": [],
+      "trigger": null,
+      "foreshadow": null,
+      "announcement": null,
+      "overrides": [],
+      "aftermath": null,
+      "resolution": {
+        "participants": [
+          {
+            "id": "char_linzhou_apothecary",
+            "name": "林舟",
+            "role": "药师",
+            "aliases": [],
+            "portraitFile": "assets/asset_portrait_apoth.png",
+            "spriteFile": null,
+            "spriteDirection": null,
+            "renderedFile": "rendered/characters/char_linzhou_apothecary.png",
+            "mapLocations": [
+              {
+                "mapId": "map_indoor",
+                "mapName": "渡口室内",
+                "source": "scene_object",
+                "objectId": "obj_apoth",
+                "x": 2,
+                "y": 2,
+                "facing": null
+              }
+            ]
+          }
+        ],
+        "eventMap": {
+          "id": "map_indoor",
+          "name": "渡口室内",
+          "file": "maps/map_indoor.json",
+          "width": 4,
+          "height": 4,
+          "layerCount": 2,
+          "renderedFile": "rendered/1.png",
+          "doors": [
+            {
+              "id": "door_to_ferry",
+              "x": 1,
+              "y": 1,
+              "targetMapId": "map_ferry",
+              "targetX": 2,
+              "targetY": 2,
+              "facing": "down"
+            }
+          ],
+          "anchors": [],
+          "spawn": null
+        },
+        "locatedMaps": [
+          {
+            "mapId": "map_indoor",
+            "name": "渡口室内",
+            "file": "maps/map_indoor.json",
+            "width": 4,
+            "height": 4,
+            "layerCount": 2,
+            "renderedFile": "rendered/1.png",
+            "doors": [
+              {
+                "id": "door_to_ferry",
+                "x": 1,
+                "y": 1,
+                "targetMapId": "map_ferry",
+                "targetX": 2,
+                "targetY": 2,
+                "facing": "down"
+              }
+            ],
+            "anchors": [],
+            "spawn": null,
+            "reasons": [
+              "event.mapId",
+              "participant:char_linzhou_apothecary:scene_object"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "selectedEvent": {
+    "id": "evt_first_meeting",
+    "title": "渡口初遇",
+    "kind": "history",
+    "time": {
+      "type": "exact",
+      "raw": "三月初",
+      "precision": "month"
+    },
+    "hasTrigger": false,
+    "sourceHistoryId": null,
+    "participants": [
+      "char_linzhou_ferryman",
+      "char_linzhou_apothecary"
+    ],
+    "mapId": "map_ferry",
+    "causes": [],
+    "effects": [
+      "evt_parting"
+    ],
+    "trigger": null,
+    "foreshadow": null,
+    "announcement": null,
+    "overrides": [],
+    "aftermath": null,
+    "resolution": {
+      "participants": [
+        {
+          "id": "char_linzhou_ferryman",
+          "name": "林舟",
+          "role": "摆渡人",
+          "aliases": [
+            "阿舟"
+          ],
+          "portraitFile": null,
+          "spriteFile": "assets/asset_sprite_ferryman.png",
+          "spriteDirection": "right",
+          "renderedFile": "rendered/characters/char_linzhou_ferryman.png",
+          "mapLocations": [
+            {
+              "mapId": "map_ferry",
+              "mapName": "渡口（主场景）",
+              "source": "scene_object",
+              "objectId": "obj_ferryman",
+              "x": 1,
+              "y": 2,
+              "facing": null
+            },
+            {
+              "mapId": "map_ferry",
+              "mapName": "渡口（主场景）",
+              "source": "schedule",
+              "anchorId": "anc_ferry_dock",
+              "x": 2,
+              "y": 3
+            }
+          ]
+        },
+        {
+          "id": "char_linzhou_apothecary",
+          "name": "林舟",
+          "role": "药师",
+          "aliases": [],
+          "portraitFile": "assets/asset_portrait_apoth.png",
+          "spriteFile": null,
+          "spriteDirection": null,
+          "renderedFile": "rendered/characters/char_linzhou_apothecary.png",
+          "mapLocations": [
+            {
+              "mapId": "map_indoor",
+              "mapName": "渡口室内",
+              "source": "scene_object",
+              "objectId": "obj_apoth",
+              "x": 2,
+              "y": 2,
+              "facing": null
+            }
+          ]
+        }
+      ],
+      "eventMap": {
+        "id": "map_ferry",
+        "name": "渡口（主场景）",
+        "file": "maps/map_ferry.json",
+        "width": 6,
+        "height": 5,
+        "layerCount": 2,
+        "renderedFile": "rendered/0.png",
+        "doors": [
+          {
+            "id": "door_to_indoor",
+            "x": 3,
+            "y": 2,
+            "targetMapId": "map_indoor",
+            "targetX": 1,
+            "targetY": 1,
+            "facing": "up"
+          }
+        ],
+        "anchors": [
+          {
+            "id": "anc_ferry_dock",
+            "x": 2,
+            "y": 3,
+            "label": "渡口木栈"
+          }
+        ],
+        "spawn": {
+          "id": "spawn_ferry",
+          "x": 2,
+          "y": 2
+        }
+      },
+      "locatedMaps": [
+        {
+          "mapId": "map_ferry",
+          "name": "渡口（主场景）",
+          "file": "maps/map_ferry.json",
+          "width": 6,
+          "height": 5,
+          "layerCount": 2,
+          "renderedFile": "rendered/0.png",
+          "doors": [
+            {
+              "id": "door_to_indoor",
+              "x": 3,
+              "y": 2,
+              "targetMapId": "map_indoor",
+              "targetX": 1,
+              "targetY": 1,
+              "facing": "up"
+            }
+          ],
+          "anchors": [
+            {
+              "id": "anc_ferry_dock",
+              "x": 2,
+              "y": 3,
+              "label": "渡口木栈"
+            }
+          ],
+          "spawn": {
+            "id": "spawn_ferry",
+            "x": 2,
+            "y": 2
+          },
+          "reasons": [
+            "event.mapId",
+            "participant:char_linzhou_ferryman:scene_object",
+            "participant:char_linzhou_ferryman:schedule"
+          ]
+        },
+        {
+          "mapId": "map_indoor",
+          "name": "渡口室内",
+          "file": "maps/map_indoor.json",
+          "width": 4,
+          "height": 4,
+          "layerCount": 2,
+          "renderedFile": "rendered/1.png",
+          "doors": [
+            {
+              "id": "door_to_ferry",
+              "x": 1,
+              "y": 1,
+              "targetMapId": "map_ferry",
+              "targetX": 2,
+              "targetY": 2,
+              "facing": "down"
+            }
+          ],
+          "anchors": [],
+          "spawn": null,
+          "reasons": [
+            "participant:char_linzhou_apothecary:scene_object"
+          ]
+        }
+      ]
+    }
+  },
+  "extractedTo": "examples/release-candidate/unpacked",
+  "zipPath": "examples/release-candidate/ferry-demo-pack.zip"
+}

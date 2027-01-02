@@ -8,7 +8,7 @@
 //   frame durations, and cross-references BEFORE writing a single file to `--out <emptyDir>`.
 //
 // CLI usage:
-//   node tools/read-pack.js <zipPath> [--out <emptyDir>] [--report <report.json>] [--json]
+//   node tools/read-pack.js <zipPath> [--out <emptyDir>] [--character <charId>] [--event <eventId>] [--render] [--report <report.json>] [--json]
 
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -455,40 +455,158 @@ function verifyMap(data, file, framesByAsset, mapBounds, characterIds) {
   }
 }
 
+function sampleImageCorners(rgba, width, height) {
+  const at = (x, y) => {
+    const o = (y * width + x) * 4
+    return [rgba[o], rgba[o + 1], rgba[o + 2], rgba[o + 3]]
+  }
+  return {
+    topLeft: at(0, 0),
+    topRight: at(width - 1, 0),
+    bottomLeft: at(0, height - 1),
+    bottomRight: at(width - 1, height - 1)
+  }
+}
+
+function summarizeAlpha(rgba) {
+  let transparentPixels = 0
+  let semiTransparentPixels = 0
+  let opaquePixels = 0
+  for (let i = 3; i < rgba.length; i += 4) {
+    const a = rgba[i]
+    if (a === 0) transparentPixels += 1
+    else if (a === 255) opaquePixels += 1
+    else semiTransparentPixels += 1
+  }
+  return { transparentPixels, semiTransparentPixels, opaquePixels }
+}
+
 // Inverse sampling: undo the two axis flips, then transpose the normalized coordinates.
-function renderMapPixels(map, atlases, file) {
+function compositeFrameOver(rgba, width, height, atlas, frame, x0, y0, drawW, drawH, { h = false, v = false, d = false } = {}) {
+  for (let y = 0; y < drawH; y++) {
+    const dy = y0 + y
+    if (dy < 0 || dy >= height) continue
+    for (let x = 0; x < drawW; x++) {
+      const dx = x0 + x
+      if (dx < 0 || dx >= width) continue
+      const u = ((h ? drawW - 1 - x : x) + 0.5) / drawW
+      const vCoord = ((v ? drawH - 1 - y : y) + 0.5) / drawH
+      const sx = frame.x + Math.min(frame.w - 1, Math.floor((d ? vCoord : u) * frame.w))
+      const sy = frame.y + Math.min(frame.h - 1, Math.floor((d ? u : vCoord) * frame.h))
+      const source = 4 * (sy * atlas.width + sx)
+      const dest = 4 * (dy * width + dx)
+      const alpha = atlas.rgba[source + 3]
+      if (!alpha) continue
+      const remaining = rgba[dest + 3] * (255 - alpha) / 255
+      for (let c = 0; c < 3; c++) {
+        rgba[dest + c] = Math.round((atlas.rgba[source + c] * alpha + rgba[dest + c] * remaining) / (alpha + remaining))
+      }
+      rgba[dest + 3] = Math.round(alpha + remaining)
+    }
+  }
+}
+
+function selectCharacterFrame(ch, atlases, preferredDirection = null) {
+  if (!ch) return null
+  const wantDir = preferredDirection || ch.spriteDirection || null
+  if (ch.spriteId && atlases.has(ch.spriteId)) {
+    const atlas = atlases.get(ch.spriteId)
+    const frames = [...atlas.frames.values()]
+    const matched = (wantDir && frames.find(f => f.direction === wantDir)) || frames[0]
+    if (matched) {
+      return { assetId: ch.spriteId, atlas, frame: matched, direction: matched.direction ?? wantDir }
+    }
+  }
+  if (ch.portraitId && atlases.has(ch.portraitId)) {
+    const atlas = atlases.get(ch.portraitId)
+    const first = [...atlas.frames.values()][0]
+    if (first) {
+      return { assetId: ch.portraitId, atlas, frame: first, direction: first.direction ?? wantDir }
+    }
+  }
+  return null
+}
+
+function renderCharacterPixels(ch, atlases) {
+  const picked = selectCharacterFrame(ch, atlases)
+  if (!picked) return null
+  const { assetId, atlas, frame, direction } = picked
+  const rgba = Buffer.alloc(frame.w * frame.h * 4)
+  for (let y = 0; y < frame.h; y++) {
+    const srcOff = ((frame.y + y) * atlas.width + frame.x) * 4
+    const dstOff = y * frame.w * 4
+    rgba.set(atlas.rgba.subarray(srcOff, srcOff + frame.w * 4), dstOff)
+  }
+  return {
+    width: frame.w,
+    height: frame.h,
+    rgba,
+    assetId,
+    frameId: frame.id,
+    direction,
+    corners: sampleImageCorners(rgba, frame.w, frame.h),
+    alphaSummary: summarizeAlpha(rgba)
+  }
+}
+
+function renderMapPixels(map, atlases, charactersById, file) {
   const width = map.width * map.tileWidth, height = map.height * map.tileHeight
   if (width * height > 16_000_000) throw new PackReadError('MAP_TOO_LARGE', '地图渲染超过 1600 万像素', file)
   const rgba = Buffer.alloc(width * height * 4)
   const layers = map.layers.filter(l => l.visible)
-  const ordered = [...layers.filter(l => !l.occludes), ...layers.filter(l => l.occludes)]
-  for (const layer of ordered) {
+  const drawLayer = layer => {
     for (const [index, cell] of layer.cells.entries()) {
       if (!cell) continue
       const atlas = atlases.get(cell.assetId)
       const frame = atlas.frames.get(cell.frameId)
-      const x0 = index % map.width * map.tileWidth
+      const x0 = (index % map.width) * map.tileWidth
       const y0 = Math.floor(index / map.width) * map.tileHeight
-      for (let y = 0; y < map.tileHeight; y++) {
-        for (let x = 0; x < map.tileWidth; x++) {
-          const u = ((cell.h ? map.tileWidth - 1 - x : x) + 0.5) / map.tileWidth
-          const v = ((cell.v ? map.tileHeight - 1 - y : y) + 0.5) / map.tileHeight
-          const sx = frame.x + Math.floor((cell.d ? v : u) * frame.w)
-          const sy = frame.y + Math.floor((cell.d ? u : v) * frame.h)
-          const source = 4 * (sy * atlas.width + sx)
-          const dest = 4 * ((y0 + y) * width + x0 + x)
-          const alpha = atlas.rgba[source + 3]
-          if (!alpha) continue
-          const remaining = rgba[dest + 3] * (255 - alpha) / 255
-          for (let c = 0; c < 3; c++) {
-            rgba[dest + c] = Math.round((atlas.rgba[source + c] * alpha + rgba[dest + c] * remaining) / (alpha + remaining))
-          }
-          rgba[dest + 3] = Math.round(alpha + remaining)
-        }
-      }
+      compositeFrameOver(rgba, width, height, atlas, frame, x0, y0, map.tileWidth, map.tileHeight, cell)
     }
   }
-  return { width, height, rgba }
+
+  for (const layer of layers.filter(l => !l.occludes)) drawLayer(layer)
+
+  // Render scene objects / characters between base layers and occluding layers
+  const renderedCharacters = []
+  for (const obj of Array.isArray(map.objects) ? map.objects : []) {
+    let picked = null
+    const ch = obj.characterId ? charactersById.get(obj.characterId) : null
+    if (obj.spriteAssetId && atlases.has(obj.spriteAssetId)) {
+      const atlas = atlases.get(obj.spriteAssetId)
+      const frame = (obj.spriteFrameId && atlas.frames.get(obj.spriteFrameId)) || [...atlas.frames.values()][0]
+      if (frame) {
+        picked = { assetId: obj.spriteAssetId, atlas, frame, direction: obj.facing ?? frame.direction ?? ch?.spriteDirection ?? null }
+      }
+    } else if (ch) {
+      picked = selectCharacterFrame(ch, atlases, obj.facing ?? null)
+    }
+    if (!picked) continue
+    const x0 = obj.x * map.tileWidth
+    const y0 = obj.y * map.tileHeight
+    compositeFrameOver(rgba, width, height, picked.atlas, picked.frame, x0, y0, map.tileWidth, map.tileHeight)
+    renderedCharacters.push({
+      objectId: obj.id,
+      characterId: obj.characterId ?? null,
+      name: obj.label ?? ch?.name ?? null,
+      x: obj.x,
+      y: obj.y,
+      direction: picked.direction,
+      assetId: picked.assetId,
+      frameId: picked.frame.id
+    })
+  }
+
+  for (const layer of layers.filter(l => l.occludes)) drawLayer(layer)
+
+  return {
+    width,
+    height,
+    rgba,
+    corners: sampleImageCorners(rgba, width, height),
+    alphaSummary: summarizeAlpha(rgba),
+    renderedCharacters
+  }
 }
 
 function encodePreview({ width, height, rgba }) {
@@ -561,11 +679,11 @@ export async function readAndVerifyPack(zipInput, options = {}) {
     throw new PackReadError('INVALID_MANIFEST', 'manifest.json 必须是 JSON 对象', 'manifest.json')
   }
   if (manifest.format !== SUPPORTED_FORMAT) {
-    throw new PackReadError(
-      'UNSUPPORTED_FORMAT',
-      `不支持的发行包格式: ${String(manifest.format)}（仅支持 ${SUPPORTED_FORMAT}）`,
-      'manifest.json#format'
-    )
+    const majorMatch = typeof manifest.format === 'string' && manifest.format.match(/^packforge-resource\/(\d+)$/)
+    const msg = majorMatch && Number(majorMatch[1]) > 2
+      ? `不支持未来主版本发行包格式: ${manifest.format}（当前仅支持 ${SUPPORTED_FORMAT}）`
+      : `不支持的发行包格式: ${String(manifest.format)}（仅支持 ${SUPPORTED_FORMAT}）`
+    throw new PackReadError('UNSUPPORTED_FORMAT', msg, 'manifest.json#format')
   }
   if (typeof manifest.name !== 'string' || !manifest.name.trim()) {
     throw new PackReadError('INVALID_MANIFEST', 'manifest.name 必须是非空字符串', 'manifest.json#name')
@@ -644,8 +762,12 @@ export async function readAndVerifyPack(zipInput, options = {}) {
   const assetIdSet = new Set()
   const assetFramesByAsset = new Map()
   const characterIdSet = new Set()
+  const charactersById = new Map()
+  const characterReportById = new Map()
+  const characterLocationsById = new Map()
   const mapBoundsById = new Map()
   const mapAnchorsById = new Map()
+  const mapMetaById = new Map()
 
   if (manifest.entries.assets !== undefined) {
     const idxPath = manifest.entries.assets
@@ -818,12 +940,14 @@ export async function readAndVerifyPack(zipInput, options = {}) {
         throw new PackReadError('INVALID_CHARACTER', `人物 ${ch.id} 缺少有效姓名`, `${cPath}#${ch.id}`)
       }
       characterIdSet.add(ch.id)
+      charactersById.set(ch.id, ch)
+      if (!characterLocationsById.has(ch.id)) characterLocationsById.set(ch.id, [])
       if (ch.spriteDirection && !assetReportById.get(ch.spriteId)?.frames.some(f => f.direction === ch.spriteDirection)) {
         throw new PackReadError('DANGLING_REF', `人物 ${ch.id} 缺少方向帧 ${ch.spriteDirection}`, `${cPath}#${ch.id}`)
       }
       if (Array.isArray(ch.schedule)) {
         for (const slot of ch.schedule) {
-          if (slot) characterSchedules.push({ slot, path: `${cPath}#${ch.id}` })
+          if (slot) characterSchedules.push({ characterId: ch.id, slot, path: `${cPath}#${ch.id}` })
         }
       }
       let portrait = null
@@ -861,7 +985,29 @@ export async function readAndVerifyPack(zipInput, options = {}) {
           spriteDirection: ch.spriteDirection ?? null
         }
       }
-      characterReports.push({
+      let rendered = null
+      if (options.render) {
+        const charPixels = renderCharacterPixels(ch, atlases)
+        if (charPixels) {
+          const safeCharSeg = ch.id.toLowerCase().replace(/[^a-z0-9_-]+/g, '_') || `char_${characterReports.length}`
+          let outPath = `rendered/characters/${safeCharSeg}.png`
+          if (previews.has(outPath)) outPath = `rendered/characters/${safeCharSeg}_${characterReports.length}.png`
+          if (fileBuffers.has(outPath)) throw new PackReadError('OUTPUT_CONFLICT', '角色渲染输出路径冲突', outPath)
+          previews.set(outPath, encodePreview(charPixels))
+          rendered = {
+            file: outPath,
+            width: charPixels.width,
+            height: charPixels.height,
+            assetId: charPixels.assetId,
+            frameId: charPixels.frameId,
+            direction: charPixels.direction,
+            corners: charPixels.corners,
+            alphaSummary: charPixels.alphaSummary,
+            pixelSha256: sha256Hex(charPixels.rgba)
+          }
+        }
+      }
+      const chReport = {
         id: ch.id,
         name: ch.name,
         title: ch.title ?? null,
@@ -871,9 +1017,12 @@ export async function readAndVerifyPack(zipInput, options = {}) {
         hasHiddenSecret: typeof ch.hiddenSecret === 'string' && ch.hiddenSecret.length > 0,
         portrait,
         sprite,
+        ...(rendered ? { rendered } : {}),
         relationshipCount: Array.isArray(ch.relationships) ? ch.relationships.length : 0,
         scheduleCount: Array.isArray(ch.schedule) ? ch.schedule.length : 0
-      })
+      }
+      characterReportById.set(ch.id, chReport)
+      characterReports.push(chReport)
     }
   }
 
@@ -910,28 +1059,76 @@ export async function readAndVerifyPack(zipInput, options = {}) {
 
     for (const [id, { file, data }] of loadedMaps) {
       verifyMap(data, file, assetFramesByAsset, mapBoundsById, characterIdSet)
-      const item = { id, file, width: data.width, height: data.height, layerCount: data.layers.length,
-        objectCount: data.objects.length, blockedCount: data.collision.filter(Boolean).length }
+      const doors = data.objects
+        .filter(o => o.kind === 'door')
+        .map(o => ({ id: o.id, x: o.x, y: o.y, targetMapId: o.targetMapId, targetX: o.targetX, targetY: o.targetY, facing: o.facing ?? null }))
+      const anchors = data.objects
+        .filter(o => o.kind === 'anchor')
+        .map(o => ({ id: o.id, x: o.x, y: o.y, label: o.label ?? null }))
+      const spawnObj = data.objects.find(o => o.kind === 'spawn')
+      const spawn = spawnObj ? { id: spawnObj.id, x: spawnObj.x, y: spawnObj.y } : null
+      for (const obj of data.objects) {
+        if (obj.characterId && characterLocationsById.has(obj.characterId)) {
+          characterLocationsById.get(obj.characterId).push({
+            mapId: id,
+            mapName: data.name ?? id,
+            source: 'scene_object',
+            objectId: obj.id,
+            x: obj.x,
+            y: obj.y,
+            facing: obj.facing ?? null
+          })
+        }
+      }
+      const item = {
+        id,
+        name: data.name ?? id,
+        file,
+        width: data.width,
+        height: data.height,
+        layerCount: data.layers.length,
+        objectCount: data.objects.length,
+        blockedCount: data.collision.filter(Boolean).length,
+        doors,
+        anchors,
+        spawn
+      }
       if (options.render) {
-        const pixels = renderMapPixels(data, atlases, file)
+        const pixels = renderMapPixels(data, atlases, charactersById, file)
         const output = 'rendered/' + mapReports.length + '.png'
         if (fileBuffers.has(output)) throw new PackReadError('OUTPUT_CONFLICT', '渲染输出路径冲突', output)
         previews.set(output, encodePreview(pixels))
         item.renderedFile = output
+        item.renderedWidth = pixels.width
+        item.renderedHeight = pixels.height
+        item.corners = pixels.corners
+        item.alphaSummary = pixels.alphaSummary
+        item.renderedCharacters = pixels.renderedCharacters
         item.pixelSha256 = sha256Hex(pixels.rgba)
       }
+      mapMetaById.set(id, item)
       mapReports.push(item)
     }
-
-
   }
 
-  for (const { slot, path } of characterSchedules) {
+  for (const { characterId, slot, path: schedPath } of characterSchedules) {
     if (slot.mapId && !mapBoundsById.has(slot.mapId)) {
-      throw new PackReadError('DANGLING_REF', `日程地图不存在: ${slot.mapId}`, path)
+      throw new PackReadError('DANGLING_REF', `日程地图不存在: ${slot.mapId}`, schedPath)
     }
     if (slot.anchorId && !mapAnchorsById.get(slot.mapId)?.has(slot.anchorId)) {
-      throw new PackReadError('DANGLING_REF', `日程锚点不存在: ${slot.anchorId}`, path)
+      throw new PackReadError('DANGLING_REF', `日程锚点不存在: ${slot.anchorId}`, schedPath)
+    }
+    if (slot.mapId && characterId && characterLocationsById.has(characterId)) {
+      const mMeta = mapMetaById.get(slot.mapId)
+      const anchor = mMeta?.anchors?.find(a => a.id === slot.anchorId) ?? null
+      characterLocationsById.get(characterId).push({
+        mapId: slot.mapId,
+        mapName: mMeta?.name ?? slot.mapId,
+        source: 'schedule',
+        anchorId: slot.anchorId ?? null,
+        x: anchor?.x ?? null,
+        y: anchor?.y ?? null
+      })
     }
   }
 
@@ -1088,6 +1285,52 @@ export async function readAndVerifyPack(zipInput, options = {}) {
         }
       }
 
+      // Resolve event -> participants (characters) -> map locations
+      const resolvedParticipants = (Array.isArray(ev.participants) ? ev.participants : []).map(pid => {
+        const chRep = characterReportById.get(pid)
+        const locs = characterLocationsById.get(pid) ?? []
+        return {
+          id: pid,
+          name: chRep?.name ?? pid,
+          role: chRep?.role ?? null,
+          aliases: chRep?.aliases ?? [],
+          portraitFile: chRep?.portrait?.file ?? null,
+          spriteFile: chRep?.sprite?.file ?? null,
+          spriteDirection: chRep?.sprite?.spriteDirection ?? null,
+          renderedFile: chRep?.rendered?.file ?? null,
+          mapLocations: locs
+        }
+      })
+      const eventMapMeta = ev.mapId ? (mapMetaById.get(ev.mapId) ?? null) : null
+      const locatedMapEntries = new Map()
+      const addLocatedMap = (mapId, reason) => {
+        const m = mapMetaById.get(mapId)
+        if (!m) return
+        if (!locatedMapEntries.has(mapId)) {
+          locatedMapEntries.set(mapId, {
+            mapId: m.id,
+            name: m.name,
+            file: m.file,
+            width: m.width,
+            height: m.height,
+            layerCount: m.layerCount,
+            renderedFile: m.renderedFile ?? null,
+            doors: m.doors,
+            anchors: m.anchors,
+            spawn: m.spawn,
+            reasons: []
+          })
+        }
+        const entry = locatedMapEntries.get(mapId)
+        if (!entry.reasons.includes(reason)) entry.reasons.push(reason)
+      }
+      if (eventMapMeta) addLocatedMap(eventMapMeta.id, 'event.mapId')
+      for (const p of resolvedParticipants) {
+        for (const loc of p.mapLocations) {
+          addLocatedMap(loc.mapId, `participant:${p.id}:${loc.source}`)
+        }
+      }
+
       eventReports.push({
         id: ev.id,
         title: ev.title,
@@ -1103,7 +1346,25 @@ export async function readAndVerifyPack(zipInput, options = {}) {
         foreshadow: ev.foreshadow ?? null,
         announcement: ev.announcement ?? null,
         overrides: Array.isArray(ev.overrides) ? ev.overrides : [],
-        aftermath: ev.aftermath ?? null
+        aftermath: ev.aftermath ?? null,
+        resolution: {
+          participants: resolvedParticipants,
+          eventMap: eventMapMeta
+            ? {
+                id: eventMapMeta.id,
+                name: eventMapMeta.name,
+                file: eventMapMeta.file,
+                width: eventMapMeta.width,
+                height: eventMapMeta.height,
+                layerCount: eventMapMeta.layerCount,
+                renderedFile: eventMapMeta.renderedFile ?? null,
+                doors: eventMapMeta.doors,
+                anchors: eventMapMeta.anchors,
+                spawn: eventMapMeta.spawn
+              }
+            : null,
+          locatedMaps: [...locatedMapEntries.values()]
+        }
       })
     }
   }
@@ -1113,6 +1374,14 @@ export async function readAndVerifyPack(zipInput, options = {}) {
     selectedCharacter = characterReports.find(c => c.id === options.characterId) || null
     if (!selectedCharacter) {
       throw new PackReadError('CHARACTER_NOT_FOUND', `包内找不到指定人物 ID: ${options.characterId}`, `characters#${options.characterId}`)
+    }
+  }
+
+  let selectedEvent = null
+  if (options.eventId !== undefined && options.eventId !== null) {
+    selectedEvent = eventReports.find(e => e.id === options.eventId) || null
+    if (!selectedEvent) {
+      throw new PackReadError('EVENT_NOT_FOUND', `包内找不到指定事件 ID: ${options.eventId}`, `events#${options.eventId}`)
     }
   }
 
@@ -1128,7 +1397,8 @@ export async function readAndVerifyPack(zipInput, options = {}) {
     characters: characterReports,
     ...(selectedCharacter ? { selectedCharacter } : {}),
     maps: mapReports,
-    events: eventReports
+    events: eventReports,
+    ...(selectedEvent ? { selectedEvent } : {})
   }
 
   // 5) Extract files ONLY AFTER every check above succeeded
@@ -1170,6 +1440,7 @@ function parseCliArgs(argv) {
   let outDir = null
   let reportPath = null
   let characterId = null
+  let eventId = null
   let jsonMode = false
   let render = false
 
@@ -1184,6 +1455,9 @@ function parseCliArgs(argv) {
     } else if (arg === '--character') {
       characterId = argv[++i]
       if (!characterId) throw new PackReadError('CLI_ARGS', '--character 缺少人物 ID 参数', '--character')
+    } else if (arg === '--event') {
+      eventId = argv[++i]
+      if (!eventId) throw new PackReadError('CLI_ARGS', '--event 缺少事件 ID 参数', '--event')
     } else if (arg === '--render') {
       render = true
     } else if (arg === '--json') {
@@ -1195,9 +1469,9 @@ function parseCliArgs(argv) {
     }
   }
   if (!zipPath) {
-    throw new PackReadError('CLI_ARGS', '用法: node tools/read-pack.js <zip路径> [--out <空目录>] [--character <人物ID>] [--render] [--report <报告.json>] [--json]', '$')
+    throw new PackReadError('CLI_ARGS', '用法: node tools/read-pack.js <zip路径> [--out <空目录>] [--character <人物ID>] [--event <事件ID>] [--render] [--report <报告.json>] [--json]', '$')
   }
-  return { zipPath, outDir, reportPath, characterId, jsonMode, render }
+  return { zipPath, outDir, reportPath, characterId, eventId, jsonMode, render }
 }
 
 async function runCli() {
@@ -1207,6 +1481,7 @@ async function runCli() {
       outDir: args.outDir,
       reportPath: args.reportPath,
       characterId: args.characterId,
+      eventId: args.eventId,
       render: args.render
     })
     if (args.jsonMode) {
@@ -1225,14 +1500,18 @@ async function runCli() {
       for (const ch of charsToPrint) {
         const pInfo = ch.portrait ? `${ch.portrait.file} (${ch.portrait.width}x${ch.portrait.height})` : '无'
         const sInfo = ch.sprite ? `${ch.sprite.file} (${ch.sprite.width}x${ch.sprite.height}, ${ch.sprite.frameCount}帧)` : '无'
+        const rInfo = ch.rendered ? ` | 渲染=${ch.rendered.file}` : ''
         const rolePart = ch.role ? ` · ${ch.role}` : ''
-        lines.push(`- [人物] ${ch.id} (${ch.name}${rolePart}) | 头像=${pInfo} | 行走图=${sInfo}`)
+        lines.push(`- [人物] ${ch.id} (${ch.name}${rolePart}) | 头像=${pInfo} | 行走图=${sInfo}${rInfo}`)
       }
-      for (const ev of report.events ?? []) {
+      const eventsToPrint = report.selectedEvent ? [report.selectedEvent] : (report.events ?? [])
+      for (const ev of eventsToPrint) {
         const trigInfo = ev.kind === 'history' ? '无触发器' : (ev.trigger?.mode ?? '未配置')
         const relInfo = `前因=[${ev.causes.join(',')}] 后果=[${ev.effects.join(',')}]`
         const afInfo = ev.aftermath ? `事后影响=${JSON.stringify(ev.aftermath)}` : '无事后影响'
-        lines.push(`- [事件/${ev.kind}] ${ev.id} (${ev.title}) | 触发=${trigInfo} | ${relInfo} | ${afInfo}`)
+        const pNames = (ev.resolution?.participants ?? []).map(p => `${p.id}(${p.name})`).join(',') || '无'
+        const mNames = (ev.resolution?.locatedMaps ?? []).map(m => `${m.mapId}(${m.name})`).join(',') || '无'
+        lines.push(`- [事件/${ev.kind}] ${ev.id} (${ev.title}) | 参与=[${pNames}] | 定位地图=[${mNames}] | 触发=${trigInfo} | ${relInfo} | ${afInfo}`)
       }
       if (report.extractedTo) lines.push(`已安全解包至: ${report.extractedTo}`)
       if (report.reportWrittenTo) lines.push(`像素报告已写入: ${report.reportWrittenTo}`)

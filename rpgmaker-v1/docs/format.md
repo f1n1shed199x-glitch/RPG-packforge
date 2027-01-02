@@ -101,3 +101,13 @@ events/
 由于 ZIP 容器头部默认包含条目修改时间戳（mtime），同一份工程在不同秒导出的两个 ZIP 文件原始字节可能不同。
 
 **比对两次导出的一致性时，必须解包后比较所有文件的相对路径集合与内容 SHA-256 摘要，绝不能把 ZIP 时间戳差异当作内容错误。**
+
+## 6. 与工程备份格式（`packforge-backup/1`）的分离及读取入口
+
+- **工程备份（`packforge-backup/1`）**：根目录使用 `backup.json` + `project.json` + `objects/<sha256>` + 可选 `history/<rev>.json`，完整保留原文来源、不可变原件、修订历史与编辑器私有字段；仅用于跨设备恢复与存档，恢复时必须先在原始 ZIP 中央目录校验并通过隔离暂存分配新工程 UUID。
+- **正式发行包（`packforge-resource/2`）**：根目录使用 `manifest.json` + 分类白名单目录，面向独立消费器与外部适配器；备份恢复接口明确以 `422` 拒绝发行包，独立消费器亦拒绝非 `packforge-resource/2` 格式。
+- **零编辑器依赖读取入口**：
+  - 完整校验与渲染器：`tools/read-pack.js`（支持 `--out`、`--render`、`--event`、`--json`）
+  - 最小读取示例：`examples/read-example.mjs`
+  - 本地合成候选产物与版本清单：`examples/release-candidate/`（由 `node examples/build-candidate.mjs` 可重复生成）
+
