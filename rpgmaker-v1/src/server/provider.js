@@ -88,11 +88,7 @@ export function buildDeterministicStage1(source, slices) {
   const entries = []
   const byKey = new Map()
   for (const slice of slices) {
-    const baseOffset = slice.start
-    const { candidates } = extractCandidates(
-      { id: source.id, revision: source.revision },
-      slice.text
-    )
+    const { candidates } = extractCandidates(source, slice.text, slice.start)
     const names = candidates.filter(c => c.kind === 'character' && c.field === 'name')
     for (const nameCand of names) {
       const group = candidates.filter(c => c.entityId === nameCand.entityId)
@@ -101,8 +97,7 @@ export function buildDeterministicStage1(source, slices) {
         .flatMap(c => (Array.isArray(c.value) ? c.value : [c.value]))
       const roles = group.filter(c => c.field === 'role').map(c => c.value)
       const ev = nameCand.evidence[0]
-      const absStart = baseOffset + ev.start
-      const absEnd = baseOffset + ev.end
+      const { start: absStart, end: absEnd } = ev
       const entryKey = `${nameCand.value}::${roles[0] || ''}::${absStart}`
       if (!byKey.has(entryKey)) {
         const entry = {
@@ -134,20 +129,7 @@ export function buildDeterministicStage1(source, slices) {
 export function buildDeterministicStage2(source, slice, registry = []) {
   const baseOffset = slice.start
   const rawText = slice.text
-  const { candidates: localCandidates } = extractCandidates(
-    { id: source.id, revision: source.revision },
-    rawText
-  )
-
-  const candidates = localCandidates.map(c => ({
-    ...c,
-    evidence: c.evidence.map(ev => ({
-      sourceId: source.id,
-      revision: source.revision,
-      start: baseOffset + ev.start,
-      end: baseOffset + ev.end
-    }))
-  }))
+  const { candidates } = extractCandidates(source, rawText, baseOffset)
 
   const events = []
   const timePatterns = [

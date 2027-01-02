@@ -10,11 +10,14 @@ import { prepareSource, saveSource } from '../../src/text/source.js'
 import {
   createExtractionJob,
   createOfflineMockAdapter,
+  createServerHttpAdapter,
   runTwoStageExtraction,
   canApplyExtractionJob,
   applyExtractionJobResult,
   validateEvidenceRange
 } from '../../src/text/jobs.js'
+import { extractCandidates } from '../../src/text/offline.js'
+import { registerPerson } from '../../src/text/registry.js'
 import { validateExternalEndpointUrl } from '../../src/server/provider.js'
 import { exportProjectBackup, restoreBackupZip } from '../../src/storage/backup.js'
 import { createProjectRepository } from '../../src/storage/repository.js'
@@ -528,5 +531,31 @@ test('N06-4 Chrome 实测：失败续跑成功段不重复 + B 解析期间切�
     assert.equal(projAData.sources.length, 0)
     assert.equal(projAData.extensions?.extractionJobs, undefined)
     assert.doesNotMatch(await page.locator('#status').innerText(), /未保存/)
+  })
+})
+
+test('N06-5 同名人物在不同段的相同局部位置仍有独立身份，重跑与全文解析一致', async () => {
+  const { source, text } = prepareSource(Buffer.from('# 一\n姓名：林舟\n职业：摆渡人\n# 二\n姓名：林舟\n职业：药师\n'), 'story.txt', 'utf-8')
+  const token = { projectId: 'p', baseRev: 1, editSeq: 0, jobId: 'two-people' }
+  const doc = saveSource(createEmptyDocumentV2(), source, token.projectId)
+  const expected = extractCandidates(source, text).candidates.filter(c => c.kind === 'character')
+  await withTempServer(async ({ url }) => {
+    for (const adapter of [createOfflineMockAdapter(), createServerHttpAdapter({ baseUrl: url })]) {
+      const job = createExtractionJob({ token, source, text, segmentIndices: [1, 3], model: 'offline-mock-v1' })
+      await runTwoStageExtraction(job, { adapter, source, text })
+      assert.equal(job.stage, 'completed')
+      assert.deepEqual(job.candidates, expected)
+      const people = expected.filter(c => c.field === 'name')
+      assert.deepEqual(job.registry.map(p => p.tempEntityId), people.map(c => c.entityId))
+      let updated = applyExtractionJobResult(doc, job, { token }).doc
+      for (const person of people) {
+        const role = expected.find(c => c.entityId === person.entityId && c.field === 'role')
+        updated = registerPerson(updated, source.id, 1, person.entityId, {
+          action: 'create', decisions: { [role.id]: { action: 'accept' } }
+        })
+      }
+      assert.deepEqual(updated.characters.map(c => c.role), ['摆渡人', '药师'])
+      assert.equal(applyExtractionJobResult(updated, job, { token }).addedCount, 0)
+    }
   })
 })

@@ -43,8 +43,11 @@ const TRACKED_DIFF_FIELDS = [
  */
 export function publicCharacterRecord(character, {
   includeAssets = true,
+  includeAnimations = true,
   includeHiddenSecret = false,
-  includedCharacterIds = null
+  includedCharacterIds = null,
+  includedMapIds = null,
+  activities = []
 } = {}) {
   if (!character || typeof character !== 'object') {
     throw new Error('无效的人物记录')
@@ -109,7 +112,7 @@ export function publicCharacterRecord(character, {
     }
     if (typeof character.spriteId === 'string' && character.spriteId.trim()) {
       out.spriteId = character.spriteId
-      if (typeof character.spriteDirection === 'string' && character.spriteDirection.trim()) {
+      if (includeAnimations && typeof character.spriteDirection === 'string' && character.spriteDirection.trim()) {
         out.spriteDirection = character.spriteDirection
       }
     }
@@ -123,9 +126,15 @@ export function publicCharacterRecord(character, {
         startMinute: item.startMinute,
         endMinute: item.endMinute
       }
-      if (item.mapId) entry.mapId = String(item.mapId)
-      if (item.anchorId) entry.anchorId = String(item.anchorId)
-      if (item.activityId) entry.activityId = String(item.activityId)
+      if (includedMapIds?.has(item.mapId)) {
+        entry.mapId = item.mapId
+        if (item.anchorId) entry.anchorId = item.anchorId
+      }
+      const activity = activities.find(a => a?.id && a.id === item.activityId)
+      if (activity) {
+        entry.activityId = activity.id
+        entry.activityName = activity.name || activity.label || activity.id
+      }
       if (typeof item.condition === 'string' && item.condition.trim()) entry.condition = item.condition
       if (Number.isInteger(item.priority)) entry.priority = item.priority
       return entry
@@ -352,6 +361,7 @@ export function buildCharactersOnlyJson(doc, options = {}) {
   const includeHiddenSecret = Boolean(options.includeHiddenSecret)
   const characters = chosen.map(ch => publicCharacterRecord(ch, {
     includeAssets: false,
+    activities: doc.activities,
     includeHiddenSecret,
     includedCharacterIds: selectedSet
   }))
@@ -420,6 +430,8 @@ export async function buildCharacterReleasePackPlan(doc, assetBytesById = new Ma
 
   const publicCharacters = selectedCharacters.map(ch => publicCharacterRecord(ch, {
     includeAssets,
+    includeAnimations,
+    activities: doc.activities,
     includeHiddenSecret,
     includedCharacterIds: selectedSet
   }))

@@ -593,6 +593,23 @@ export function selfCheckFormalPack(entriesInput) {
       for (const ch of chars) {
         if (!ch || typeof ch.id !== 'string' || !ch.id) continue
         charById.set(ch.id, ch)
+        const sprite = assetById.get(ch.spriteId)
+        if (ch.spriteDirection && (!Array.isArray(sprite?.frames) || !sprite.frames.some(f => f?.direction === ch.spriteDirection))) {
+          errors.push(makeError('DANGLING_REF', 'characters', `人物 ${ch.id} 缺少方向帧 ${ch.spriteDirection}`,
+            { path: entriesObj.characters, entityId: ch.id }))
+        }
+        for (const slot of Array.isArray(ch.schedule) ? ch.schedule : []) {
+          if (!slot) continue
+          const map = mapById.get(slot.mapId)?.map
+          if (slot.mapId && !map) {
+            errors.push(makeError('DANGLING_REF', 'characters', `人物 ${ch.id} 日程地图 ${slot.mapId} 不在包内`,
+              { path: entriesObj.characters, entityId: ch.id }))
+          }
+          if (slot.anchorId && !map?.objects?.some(o => o.kind === 'anchor' && o.id === slot.anchorId)) {
+            errors.push(makeError('DANGLING_REF', 'characters', `人物 ${ch.id} 日程锚点 ${slot.anchorId} 不在包内`,
+              { path: entriesObj.characters, entityId: ch.id }))
+          }
+        }
         if (ch.portraitId && !assetById.has(ch.portraitId)) {
           errors.push(makeError('DANGLING_REF', 'characters', `人物 ${ch.id} 立绘 ${ch.portraitId} 不在包内`, { path: entriesObj.characters, entityId: ch.id }))
         }
@@ -1063,6 +1080,9 @@ export async function writeFormalReleasePack(plan, doc, assetBytesById = new Map
       .filter(ch => charSet.has(ch.id))
       .map(ch => publicCharacterRecord(ch, {
         includeAssets: verifiedPlan.options.includeCharacterAssets && publicAssets.length > 0,
+        includeAnimations: verifiedPlan.options.includeAnimations,
+        includedMapIds: mapSet,
+        activities: doc.activities,
         includeHiddenSecret: verifiedPlan.options.includeHiddenSecret,
         includedCharacterIds: charSet
       }))

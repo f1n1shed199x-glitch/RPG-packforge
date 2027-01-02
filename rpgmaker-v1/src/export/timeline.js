@@ -421,6 +421,8 @@ export async function buildTimelineReleasePackPlan(doc, assetBytesById = new Map
     .filter(c => charSet.has(c.id))
     .map(c => publicCharacterRecord(c, {
       includeAssets: includeAssets && publicAssets.length > 0,
+      includedMapIds: mapSet,
+      activities: doc.activities,
       includeHiddenSecret,
       includedCharacterIds: charSet
     }))

@@ -91,7 +91,7 @@ function buildLocalStage1(source, slices) {
   const registry = []
   const seen = new Set()
   for (const slice of slices) {
-    const { candidates } = extractCandidates({ id: source.id, revision: source.revision }, slice.text)
+    const { candidates } = extractCandidates(source, slice.text, slice.start)
     for (const nameCand of candidates.filter(c => c.kind === 'character' && c.field === 'name')) {
       const group = candidates.filter(c => c.entityId === nameCand.entityId)
       const aliases = group
@@ -99,8 +99,7 @@ function buildLocalStage1(source, slices) {
         .flatMap(c => (Array.isArray(c.value) ? c.value : [c.value]))
       const roles = group.filter(c => c.field === 'role').map(c => c.value)
       const ev = nameCand.evidence[0]
-      const absStart = slice.start + ev.start
-      const absEnd = slice.start + ev.end
+      const { start: absStart, end: absEnd } = ev
       const key = `${nameCand.value}::${roles[0] || ''}::${absStart}`
       if (!seen.has(key)) {
         seen.add(key)
@@ -119,19 +118,7 @@ function buildLocalStage1(source, slices) {
 }
 
 function buildLocalStage2(source, slice, registry = []) {
-  const { candidates: localCandidates } = extractCandidates(
-    { id: source.id, revision: source.revision },
-    slice.text
-  )
-  const candidates = localCandidates.map(c => ({
-    ...c,
-    evidence: c.evidence.map(ev => ({
-      sourceId: source.id,
-      revision: source.revision,
-      start: slice.start + ev.start,
-      end: slice.start + ev.end
-    }))
-  }))
+  const { candidates } = extractCandidates(source, slice.text, slice.start)
 
   const events = []
   const relTimeRe = /^(三月初|次日|数年后|翌日|当夜|数日后|次年)[，,]?/

@@ -425,7 +425,7 @@ export function computeReleasePlan(doc, params = {}) {
         }
       }
 
-      if (edge.relation === 'character_sprite' && edge.spriteDirection) {
+      if (options.includeAnimations && edge.relation === 'character_sprite' && edge.spriteDirection) {
         const walkInfo = readWalkAnimationFromAsset(targetInfo.entity)
         if (!walkInfo.presentDirections.includes(edge.spriteDirection)) {
           const path = reconstructPath(currentKey, {
@@ -750,6 +750,9 @@ export function computeReleasePlan(doc, params = {}) {
   if (resolvedCharacters.length > 0) {
     const pubChars = resolvedCharacters.map(ch => publicCharacterRecord(ch, {
       includeAssets: options.includeCharacterAssets && resolvedAssets.length > 0,
+      includeAnimations: options.includeAnimations,
+      includedMapIds: includedIdsByKind.map,
+      activities: doc.activities,
       includeHiddenSecret: options.includeHiddenSecret,
       includedCharacterIds: includedIdsByKind.character
     }))
@@ -986,6 +989,9 @@ export async function buildReleasePackFromPlan(plan, doc, assetBytesById = new M
       .filter(ch => charSet.has(ch.id))
       .map(ch => publicCharacterRecord(ch, {
         includeAssets: verifiedPlan.options.includeCharacterAssets && publicAssets.length > 0,
+        includeAnimations: verifiedPlan.options.includeAnimations,
+        includedMapIds: mapSet,
+        activities: doc.activities,
         includeHiddenSecret: verifiedPlan.options.includeHiddenSecret,
         includedCharacterIds: charSet
       }))

@@ -636,6 +636,7 @@ export async function readAndVerifyPack(zipInput, options = {}) {
   const assetReports = []
   const assetReportById = new Map()
   const characterReports = []
+  const characterSchedules = []
   const mapReports = []
   const eventReports = []
   const previews = new Map()
@@ -817,6 +818,14 @@ export async function readAndVerifyPack(zipInput, options = {}) {
         throw new PackReadError('INVALID_CHARACTER', `人物 ${ch.id} 缺少有效姓名`, `${cPath}#${ch.id}`)
       }
       characterIdSet.add(ch.id)
+      if (ch.spriteDirection && !assetReportById.get(ch.spriteId)?.frames.some(f => f.direction === ch.spriteDirection)) {
+        throw new PackReadError('DANGLING_REF', `人物 ${ch.id} 缺少方向帧 ${ch.spriteDirection}`, `${cPath}#${ch.id}`)
+      }
+      if (Array.isArray(ch.schedule)) {
+        for (const slot of ch.schedule) {
+          if (slot) characterSchedules.push({ slot, path: `${cPath}#${ch.id}` })
+        }
+      }
       let portrait = null
       if (ch.portraitId) {
         const pAsset = assetReportById.get(ch.portraitId)
@@ -915,6 +924,15 @@ export async function readAndVerifyPack(zipInput, options = {}) {
     }
 
 
+  }
+
+  for (const { slot, path } of characterSchedules) {
+    if (slot.mapId && !mapBoundsById.has(slot.mapId)) {
+      throw new PackReadError('DANGLING_REF', `日程地图不存在: ${slot.mapId}`, path)
+    }
+    if (slot.anchorId && !mapAnchorsById.get(slot.mapId)?.has(slot.anchorId)) {
+      throw new PackReadError('DANGLING_REF', `日程锚点不存在: ${slot.anchorId}`, path)
+    }
   }
 
   // Optional events/index.json verification (standalone T03 + Section E checks)

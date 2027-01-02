@@ -11,7 +11,8 @@ import { encodeRgbaToPng } from '../../src/pixel/document.js'
 import { createProjectRepository } from '../../src/storage/repository.js'
 import { upsertTimelineEvent } from '../../src/timeline/events.js'
 import { prepareSource, saveSource } from '../../src/text/source.js'
-import { computeReleasePlan } from '../../src/export/plan.js'
+import { sample } from '../map-sample.js'
+import { computeReleasePlan, buildReleasePackFromPlan } from '../../src/export/plan.js'
 import {
   PACK_FORMAT,
   FIXED_ENTRY_ORDER,
@@ -675,4 +676,50 @@ test('R02-3 真实 Chrome 端到端：导出结果页先自检再下载、两次
     assert.ok(failReport.errors.length > 0)
     assert.equal(failReport.errors[0].severity, 'error')
   })
+})
+
+test('R02-4 日程地点和方向依实际入包内容投影，读包拒绝悬空引用', async () => {
+  const { doc, bytes } = sample()
+  doc.assets[0].frames[0].direction = 'down'
+  doc.assets[0].frames[0].durationMs = 100
+  doc.maps[0].objects.push({ id: 'dock', kind: 'anchor', label: '渡口', x: 0, y: 0 })
+  doc.activities.push({ id: 'work', name: '摆渡' })
+  doc.characters.push({ id: 'c', name: '林舟', spriteId: 'atlas', spriteDirection: 'down',
+    schedule: [{ id: 's', day: 0, startMinute: 480, endMinute: 720, mapId: 'first', anchorId: 'dock', activityId: 'work' }] })
+  const assetBytesById = new Map([['atlas', bytes]])
+  for (const options of [{}, { includeScheduleMaps: true }, { includeAnimations: false }]) {
+    const plan = computeReleasePlan(doc, { selection: { characterIds: ['c'] }, options, assetBytesById })
+    const result = await writeFormalReleasePack(plan, doc, assetBytesById, { JSZip })
+    assert.equal(result.ok, true)
+    const report = await readAndVerifyPack(result.zipBytes)
+    const zip = await JSZip.loadAsync(result.zipBytes)
+    const file = result.manifest.entries.characters
+    const chars = JSON.parse(await zip.file(file).async('string'))
+    const [person] = chars
+    const [slot] = person.schedule
+    assert.equal(slot.activityName, '摆渡')
+    assert.equal(slot.mapId, options.includeScheduleMaps ? 'first' : undefined)
+    assert.equal(slot.anchorId, options.includeScheduleMaps ? 'dock' : undefined)
+    assert.equal(person.spriteDirection, options.includeAnimations === false ? undefined : 'down')
+    assert.equal(report.counts.maps, options.includeScheduleMaps ? 1 : 0)
+    const other = await buildReleasePackFromPlan(plan, doc, assetBytesById)
+    assert.deepEqual(other.charactersIndex, chars)
+
+    // Recompute the manifest to test reference checks independently of integrity checks.
+    if (options.includeAnimations === false) person.spriteDirection = 'down'
+    else if (options.includeScheduleMaps) slot.anchorId = 'missing'
+    else slot.mapId = 'first'
+    const content = textEncoder.encode(JSON.stringify(chars) + '\n')
+    const manifest = result.manifest
+    const entry = manifest.files.find(f => f.path === file)
+    entry.sha256 = sha256Hex(content)
+    entry.size = content.byteLength
+    zip.file(file, content)
+    zip.file('manifest.json', JSON.stringify(manifest) + '\n')
+    const entries = await Promise.all(['manifest.json', ...manifest.files.map(f => f.path)].map(async path =>
+      ({ path, bytes: await zip.file(path).async('uint8array') })))
+    assert.ok(selfCheckFormalPack(entries).errors.some(e => e.code === 'DANGLING_REF'))
+    const corrupt = await zip.generateAsync({ type: 'uint8array' })
+    await assert.rejects(readAndVerifyPack(corrupt), /日程地图|日程锚点|方向帧/)
+  }
 })

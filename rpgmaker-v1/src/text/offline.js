@@ -9,13 +9,13 @@ const fieldLine = /^\s*(?:[-*]\s+)?(?:\*\*)?([^：:\r\n]{1,24})[：:](?:\*\*)?\s
 const person = /^([\p{Script=Han}]{1,12}?)(?:另有一位同名的|的)([\p{Script=Han}]{1,6})[，,](?:(?:乳名|别名)([\p{Script=Han}]{1,12})[，,])?是([\p{Script=Han}]{1,12})[。！？]?$/u
 const correction = /^(?:[^：:]{1,24}[：:])?([\p{Script=Han}]{2,18})实为([\p{Script=Han}]{1,12})[，,]并非([\p{Script=Han}]{1,12})[。！？]?$/u
 
-export function extractCandidates(source, text) {
+export function extractCandidates(source, text, offset = 0) {
   const candidates = [], notes = [], people = new Map()
   const { id: sourceId, revision } = source
   let entityId
-  const key = (start, end, kind, field) => sha256Hex(JSON.stringify([sourceId, revision, start, end, kind, field]))
+  const key = (start, end, kind, field) => sha256Hex(JSON.stringify([sourceId, revision, offset + start, offset + end, kind, field]))
   function add(kind, field, value, start, end, entity, status = 'pending') {
-    const evidence = [{ sourceId, revision, start, end }]
+    const evidence = [{ sourceId, revision, start: offset + start, end: offset + end }]
     const candidate = { id: key(start, end, kind, field), kind, field, value, origin: 'explicit', evidence, status }
     if (entity) candidate.entityId = entity
     candidates.push(candidate)

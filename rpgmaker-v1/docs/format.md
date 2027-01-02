@@ -66,6 +66,7 @@ events/
 - `assets/index.json`：数组，每项 `{ id, name, kind, file, width, height, frames, animation? }`。
 - `maps/index.json`：数组，每项 `{ id, name, file }`；对应 `maps/<id>.json` 输出 `{ id, name, width, height, tileWidth, tileHeight, layers, collision, objects }`（`collision` 为已解析的 `0/1` 整数数组）。
 - `characters/index.json`：数组，仅输出公开人物字段；`hiddenSecret` 默认排除，仅在用户显式勾选时包含；绝不含 `lockedFields`、`fieldEvidence`、`characterNotes`。
+- 人物的 `spriteDirection` 仅在输出对应方向帧时保留。日程保留时间与条件，活动以 `activityId` 和 `activityName` 随条目提供。仅在对应地图入包时保留 `mapId` 和 `anchorId`。
 - `events/index.json`：数组，输出公开事件与关系字段；`history` 事件严禁携带 `trigger` 或计划剧情规则字段；绝不含 `evidence` 或 `sources`。
 
 ### 3.1 严禁泄露的内容
